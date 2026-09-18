@@ -1,5 +1,6 @@
 """Unit tests for dataset fingerprinting and rerun preflight verification."""
 
+import json
 from pathlib import Path
 from qr.manifest import DatasetInput, HardwareSnapshot, RunInputs, RunManifest, RuntimeSnapshot, Timestamps
 from qr.rerun import run_rerun_preflight
@@ -59,3 +60,39 @@ def test_dataset_fingerprint_and_preflight(tmp_path: Path):
     # 3. Preflight with allow_dataset_mismatch should proceed as warning
     report_allowed = run_rerun_preflight(manifest, tmp_path, run_dir, allow_dataset_mismatch=True)
     assert report_allowed.can_proceed is True
+
+
+def test_auto_dataset_fingerprint_and_scoring(tmp_path: Path):
+    import qr
+    from qr.sdk import _get_run_dir, _reset_sdk_state
+    from qr.scoring import calculate_restorability_score
+
+    # Setup isolated test directory
+    sample_file = tmp_path / "train_data.json"
+    sample_file.write_text('{"records": [1, 2, 3]}', encoding="utf-8")
+
+    _reset_sdk_state()
+    qr.init(tag="auto-hash-test", cwd=tmp_path)
+
+    # Call input_dataset WITHOUT providing fingerprint
+    qr.input_dataset("AutoDataset", str(sample_file), version="v1.0")
+    
+    # Verify manifest was immediately updated with auto-calculated sha256
+    run_dir = _get_run_dir()
+    assert run_dir is not None
+    manifest_data = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    datasets = manifest_data["inputs"]["datasets"]
+    assert len(datasets) == 1
+    assert datasets[0]["name"] == "AutoDataset"
+    assert datasets[0]["fingerprint"] is not None
+    assert datasets[0]["fingerprint"].startswith("sha256:")
+
+    # Verify scoring passes with 20/20 for Dataset Integrity
+    from qr.manifest import RunManifest
+    manifest_obj = RunManifest.model_validate(manifest_data)
+    report = calculate_restorability_score(manifest_obj)
+    integrity_check = [c for c in report.criteria if c.name == "Dataset Integrity"][0]
+    assert integrity_check.passed is True
+    assert integrity_check.score == 20
+
+    qr.finish()

@@ -48,4 +48,5 @@ def test_full_run_lifecycle():
         show_res = runner.invoke(main, ["show", manifest.run_id])
         assert show_res.exit_code == 0
         assert "COMPLETED" in show_res.output
-        assert "loss=0.42" in show_res.output
+        assert "loss" in show_res.output
+        assert "0.42" in show_res.output

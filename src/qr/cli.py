@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import platform
 import shutil
 import sys
 from typing import List, Optional
@@ -27,6 +28,7 @@ if sys.platform == "win32":
         pass
 
 import click
+from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -49,7 +51,11 @@ from qr.rerun import (
 from qr.snapshot.git import capture_git_snapshot
 from qr.snapshot.hardware import capture_hardware_snapshot
 from qr.snapshot.runtime import capture_runtime_snapshot
-from qr.storage.index import RunIndex
+from qr.storage.index import (
+    RunIndex,
+    compute_execution_fingerprint,
+    extract_entrypoint,
+)
 from qr.storage.local import (
     RunStorage,
     generate_next_version_run_id,
@@ -157,12 +163,18 @@ def extract_cli_parameters(cmd_list: List[str]):
 @click.option("--parent", default=None, help="Parent run ID (used for lineage tracking)")
 @click.option("--cwd", "custom_cwd", default=None, help="Custom working directory")
 @click.option("--venv-python", default=None, hidden=True, help="Internal path to restored venv python")
+@click.option("--run-id", "run_id_override", default=None, hidden=True, help="Specific run ID to use")
+@click.option("--notes", default=None, help="Initial notes for the run")
+@click.option("--force", is_flag=True, default=False, help="Bypass duplicate execution warnings and force new run")
 def run(
     command: tuple,
     tag: tuple,
     parent: Optional[str],
     custom_cwd: Optional[str],
     venv_python: Optional[str] = None,
+    run_id_override: Optional[str] = None,
+    notes: Optional[str] = None,
+    force: bool = False,
 ):
     """Execute a command, stream logs, and capture reproducible provenance.
     
@@ -186,7 +198,17 @@ def run(
         init_project(project_root)
 
     qr_dir = get_qr_dir(project_root)
-    if parent:
+    db_path = qr_dir / "index.sqlite"
+    index = RunIndex(db_path)
+
+    # Detect explicit config file flags and CLI parameters in argv
+    detected_configs, detected_params = extract_cli_parameters(cmd_list)
+    entrypoint_str = extract_entrypoint(cmd_list)
+    script_file = (work_dir / entrypoint_str).resolve() if entrypoint_str else None
+
+    if run_id_override:
+        run_id = run_id_override
+    elif parent:
         run_id = generate_next_version_run_id(parent, qr_dir)
     else:
         run_id = generate_run_id()
@@ -203,17 +225,79 @@ def run(
             warning_text.append(f"  ... and {len(git_snap.modified_files) - 10} more\n", style="dim yellow")
         console.print(warning_text)
 
-    runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root, python_executable=venv_python)
+    # Compute execution fingerprint
+    fingerprint = compute_execution_fingerprint(
+        command=cmd_list,
+        git_commit=git_snap.commit if git_snap else None,
+        git_dirty=git_snap.dirty if git_snap else False,
+        parameters=detected_params,
+    )
+
+    # Multi-dimensional provenance & duplicate preflight check
+    if not force and not parent and not run_id_override:
+        dup = index.find_duplicate_run(fingerprint)
+        if dup:
+            dup_id = dup["run_id"]
+            dup_status = dup.get("status")
+            table = Table(title="[bold yellow]⚡ Provenance Audit: Identical Run Match (100% Fingerprint)[/bold yellow]", box=box.ROUNDED)
+            table.add_column("Dimension", style="bold cyan")
+            table.add_column("Audit Status", style="bold")
+            table.add_column("Details", style="dim")
+            table.add_row("Code", "[green]Identical[/green]", f"Commit {git_snap.commit[:7] if git_snap and git_snap.commit else 'Local'} ({'dirty' if git_snap and git_snap.dirty else 'clean'})")
+            table.add_row("Parameters", "[green]Identical[/green]", "All CLI arguments and hyperparameters match")
+            table.add_row("Environment", "[green]Identical[/green]", f"{platform.system()} Python {platform.python_version()}")
+            table.add_row("Prior Execution", f"[{'green' if dup_status=='completed' else 'yellow'}]{dup_id} ({dup_status})[/]", f"Started: {format_timestamp(dup.get('started_at'))}")
+            console.print(table)
+
+            if dup_status == "interrupted":
+                console.print(
+                    f"[bold yellow][!] Resume Suggestion:[/bold yellow] Previous run [bold cyan]{dup_id}[/bold cyan] was interrupted."
+                )
+                console.print(f"[dim]Linking and executing as child version of {dup_id}...[/dim]\n")
+                parent = dup_id
+            elif dup_status == "completed":
+                console.print(
+                    f"[yellow][!] Duplicate Detected:[/yellow] An identical completed run already exists: [bold cyan]{dup_id}[/bold cyan]"
+                )
+                console.print(
+                    f"[dim]Run 'qr show {dup_id}' to inspect results, or pass '--force' to run independently without version linking.[/dim]\n"
+                )
+                parent = dup_id
+        elif entrypoint_str:
+            recent_cand = index.find_runs_by_entrypoint(entrypoint_str, limit=1)
+            if recent_cand:
+                cand = recent_cand[0]
+                cand_storage = RunStorage(qr_dir, cand["run_id"])
+                cand_manifest = cand_storage.load_manifest() if cand_storage.manifest_path.exists() else None
+                if cand_manifest:
+                    cand_commit = cand_manifest.git.commit if cand_manifest.git else None
+                    cand_dirty = cand_manifest.git.dirty if cand_manifest.git else False
+                    code_id = ((git_snap.commit if git_snap else None) == cand_commit and (git_snap.dirty if git_snap else False) == cand_dirty)
+
+                    cand_params = cand_manifest.inputs.parameters or {}
+                    changed_p = {k: f"{cand_params[k]} -> {v}" for k, v in detected_params.items() if k in cand_params and str(cand_params[k]) != str(v)}
+                    added_p = {k: v for k, v in detected_params.items() if k not in cand_params}
+
+                    if code_id and (changed_p or added_p):
+                        delta_strs = [f"{k}: {v}" for k, v in changed_p.items()] + [f"+{k}: {v}" for k, v in added_p.items()]
+                        console.print(
+                            f"[cyan][🧬 Sister Run Detected][/cyan] Shares identical script code with [bold]{cand['run_id']}[/bold] | Parameter sweep: [bold yellow]{', '.join(delta_strs)}[/bold yellow]"
+                        )
+                    elif not code_id:
+                        console.print(
+                            f"[dim yellow][📝 Script Code Modified][/dim yellow] Script [bold]{entrypoint_str}[/bold] has changed since prior run [bold]{cand['run_id']}[/bold]. Archiving fresh code snapshot."
+                        )
+
+    runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root, python_executable=venv_python, script_path=script_file)
     hardware_snap = capture_hardware_snapshot()
 
-    # Detect explicit config file flags and CLI parameters in argv
-    detected_configs, detected_params = extract_cli_parameters(cmd_list)
-
-    # Initial minimal manifest (persisted before process starts for crash-safety)
     manifest = RunManifest(
         run_id=run_id,
         parent_run_id=parent,
+        entrypoint=entrypoint_str,
+        execution_fingerprint=fingerprint,
         tags=list(tag),
+        notes=notes,
         command=cmd_list,
         cwd=str(work_dir),
         timestamps=Timestamps(),
@@ -221,9 +305,11 @@ def run(
         runtime=runtime_snap,
         hardware=hardware_snap,
         inputs=RunInputs(configs=detected_configs, parameters=detected_params),
+        pid=runtime_snap.pid,
         status="running",
     )
     storage.save_manifest(manifest)
+    index.upsert_run(manifest)
 
     tag_str = f" [magenta][{', '.join(tag)}][/magenta]" if tag else ""
     console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str} started [dim]({datetime.now().strftime('%H:%M:%S')})[/dim]")
@@ -431,16 +517,32 @@ def show(run_id: str):
         console.print(f"[bold red]Error:[/bold red] Run '{run_id}' not found.")
         return
 
+    # Auto-reconcile if run is marked running but process is dead
+    if manifest.status == "running":
+        try:
+            db_path = qr_dir / "index.sqlite"
+            index = RunIndex(db_path)
+            index.reconcile_active_runs(qr_dir)
+            manifest = storage.load_manifest()
+        except Exception:
+            pass
+
     # Build Rich Display matching Phụ lục A
     st = manifest.status.upper()
-    st_color = "green" if st == "COMPLETED" else "red"
+    if st == "COMPLETED":
+        st_color = "green"
+    elif st in ("RUNNING", "IN_PROGRESS"):
+        st_color = "yellow"
+    else:
+        st_color = "red"
 
     started_str = format_timestamp(manifest.timestamps.started_at)
-    ended_str = format_timestamp(manifest.timestamps.finished_at) if manifest.timestamps.finished_at else "running / incomplete"
-    dur_str = format_duration(manifest.duration_seconds)
+    ended_str = format_timestamp(manifest.timestamps.finished_at) if manifest.timestamps.finished_at else "running / in progress"
+    dur_str = format_duration(manifest.duration_seconds) if manifest.duration_seconds is not None else "in progress"
+    exit_desc = f"exit={manifest.exit_code}" if manifest.exit_code is not None else "exit=running"
 
     content = []
-    content.append(f"[bold]Status:[/bold]       [{st_color}]{st}[/{st_color}] (exit={manifest.exit_code})")
+    content.append(f"[bold]Status:[/bold]       [{st_color}]{st}[/{st_color}] ({exit_desc})")
     content.append(f"[bold]Started:[/bold]      {started_str}")
     content.append(f"[bold]Ended:[/bold]        {ended_str}")
     content.append(f"[bold]Duration:[/bold]     {dur_str}")
@@ -470,42 +572,6 @@ def show(run_id: str):
     gpu_desc = ", ".join(manifest.hardware.gpu) if manifest.hardware.gpu else "No GPU detected"
     content.append(f"  GPU:        {gpu_desc}")
 
-    # Display declared inputs
-    if manifest.inputs.datasets or manifest.inputs.configs or manifest.inputs.parameters:
-        content.append("\n[bold cyan]INPUTS[/bold cyan]")
-        for cfg in manifest.inputs.configs:
-            content.append(f"  Config:     {cfg}")
-        if manifest.inputs.parameters:
-            params_str = ", ".join(f"--{k} {v}" for k, v in manifest.inputs.parameters.items())
-            content.append(f"  Parameters: {params_str}")
-        for ds in manifest.inputs.datasets:
-            fp_str = f" ({ds.fingerprint[:16]}...)" if ds.fingerprint else ""
-            content.append(f"  Dataset:    {ds.name} [uri={ds.uri}{', ver=' + ds.version if ds.version else ''}{fp_str}]")
-
-    # Check metrics
-    if storage.metrics_path.exists():
-        content.append("\n[bold cyan]METRICS LOGGED[/bold cyan]")
-        lines = storage.metrics_path.read_text(encoding="utf-8").strip().splitlines()
-        content.append(f"  Total logged steps: {len(lines)}")
-        if lines:
-            try:
-                last_metric = json.loads(lines[-1])
-                summary = ", ".join(f"{k}={v}" for k, v in last_metric.items() if k != "timestamp")
-                content.append(f"  Latest step: {summary}")
-            except Exception:
-                pass
-
-    # Check artifacts
-    if storage.artifacts_path.exists():
-        content.append("\n[bold cyan]ARTIFACTS REGISTERED[/bold cyan]")
-        try:
-            art_list = json.loads(storage.artifacts_path.read_text(encoding="utf-8"))
-            for art in art_list:
-                size_str = f"{round(art['size_bytes']/1024, 1)} KB" if art.get("size_bytes") else "unknown size"
-                content.append(f"  - {art['path']} [{art.get('kind', 'generic')}] ({size_str})")
-        except Exception:
-            pass
-
     from qr.scoring import calculate_restorability_score
 
     scoring_report = calculate_restorability_score(manifest, storage.run_dir)
@@ -525,6 +591,135 @@ def show(run_id: str):
             border_style="cyan",
         )
     )
+
+    # 1. Config & Parameters Table
+    if manifest.inputs.parameters or manifest.inputs.configs:
+        config_table = Table(
+            title="[bold cyan]Config & Parameters[/bold cyan]",
+            box=box.ROUNDED,
+            border_style="cyan",
+            header_style="bold cyan",
+        )
+        config_table.add_column("Parameter", style="white")
+        config_table.add_column("Value", style="green")
+        for cfg in manifest.inputs.configs:
+            config_table.add_row("config_file", str(cfg))
+        for k, v in manifest.inputs.parameters.items():
+            config_table.add_row(str(k), str(v))
+        console.print(config_table)
+
+    # 2. Input Datasets Table
+    if manifest.inputs.datasets:
+        ds_table = Table(
+            title="[bold cyan]Input Datasets[/bold cyan]",
+            box=box.ROUNDED,
+            border_style="cyan",
+            header_style="bold cyan",
+        )
+        ds_table.add_column("Dataset Name", style="white")
+        ds_table.add_column("URI / Path", style="dim")
+        ds_table.add_column("Version / Split", style="magenta")
+        ds_table.add_column("Fingerprint", style="cyan")
+        for ds in manifest.inputs.datasets:
+            fp_str = f"{ds.fingerprint[:16]}..." if ds.fingerprint else "N/A"
+            ds_table.add_row(ds.name, ds.uri, ds.version or "-", fp_str)
+        console.print(ds_table)
+
+    # 3. Metrics Summary Table
+    if storage.metrics_path.exists():
+        raw_lines = [l.strip() for l in storage.metrics_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        metrics_entries = []
+        for line in raw_lines:
+            try:
+                metrics_entries.append(json.loads(line))
+            except Exception:
+                pass
+        if metrics_entries:
+            last_metric = metrics_entries[-1]
+            total_steps = len(metrics_entries)
+            step_num = last_metric.get("step")
+            epoch_num = last_metric.get("epoch")
+
+            title_parts = [f"Total steps: {total_steps}"]
+            if epoch_num is not None:
+                title_parts.append(f"Epoch: {epoch_num}")
+            if step_num is not None:
+                title_parts.append(f"Step: {step_num}")
+            step_info = f" [dim]({', '.join(title_parts)})[/dim]"
+
+            metrics_table = Table(
+                title=f"[bold cyan]Metrics Summary{step_info}[/bold cyan]",
+                box=box.ROUNDED,
+                border_style="cyan",
+                header_style="bold cyan",
+            )
+            metrics_table.add_column("Metric", style="white")
+            metrics_table.add_column("Latest Value", justify="right", style="bold green")
+            metrics_table.add_column("Extrema / Best", justify="right", style="cyan")
+            metrics_table.add_column("Category", style="dim")
+
+            keys = [k for k in last_metric if k not in ("timestamp", "step", "epoch")]
+            for entry in metrics_entries:
+                for k in entry:
+                    if k not in keys and k not in ("timestamp", "step", "epoch"):
+                        keys.append(k)
+
+            for k in keys:
+                all_vals = [e[k] for e in metrics_entries if k in e and isinstance(e[k], (int, float))]
+                latest_val = last_metric.get(k, "N/A")
+                if isinstance(latest_val, float):
+                    latest_str = f"{latest_val:.4f}"
+                else:
+                    latest_str = str(latest_val)
+
+                k_lower = k.lower()
+                if "loss" in k_lower or "error" in k_lower or "mse" in k_lower:
+                    cat = "Loss"
+                    best_str = f"{min(all_vals):.4f} (min)" if all_vals else "-"
+                elif "acc" in k_lower or "accuracy" in k_lower:
+                    cat = "Accuracy"
+                    best_str = f"{max(all_vals):.4f} (max)" if all_vals else "-"
+                elif "f1" in k_lower:
+                    cat = "F1-Score"
+                    best_str = f"{max(all_vals):.4f} (max)" if all_vals else "-"
+                elif "r2" in k_lower:
+                    cat = "R2-Score"
+                    best_str = f"{max(all_vals):.4f} (max)" if all_vals else "-"
+                else:
+                    cat = "Metric"
+                    if all_vals and len(all_vals) > 1:
+                        best_str = f"[{min(all_vals):.4f}, {max(all_vals):.4f}]"
+                    elif all_vals:
+                        best_str = f"{all_vals[0]:.4f}" if isinstance(all_vals[0], float) else str(all_vals[0])
+                    else:
+                        best_str = "-"
+
+                metrics_table.add_row(k, latest_str, best_str, cat)
+
+            console.print(metrics_table)
+
+    # 4. Output Artifacts Table
+    if storage.artifacts_path.exists():
+        try:
+            art_list = json.loads(storage.artifacts_path.read_text(encoding="utf-8"))
+            if art_list:
+                art_table = Table(
+                    title="[bold cyan]Output Artifacts[/bold cyan]",
+                    box=box.ROUNDED,
+                    border_style="cyan",
+                    header_style="bold cyan",
+                )
+                art_table.add_column("Artifact Path", style="white")
+                art_table.add_column("Kind", style="magenta")
+                art_table.add_column("Size", justify="right", style="green")
+                art_table.add_column("Checksum (SHA-256)", style="dim")
+                for art in art_list:
+                    size_str = f"{round(art['size_bytes']/1024, 1)} KB" if art.get("size_bytes") else "unknown"
+                    ck_str = f"{art.get('checksum')[:16]}..." if art.get("checksum") else "N/A"
+                    art_table.add_row(art["path"], art.get("kind", "generic"), size_str, ck_str)
+                console.print(art_table)
+        except Exception:
+            pass
 
     # Restorability Audit Checklist Table
     audit_table = Table(
@@ -1006,6 +1201,61 @@ def env_clean_cmd(run_id: Optional[str], clean_all: bool):
         console.print("[dim]No matching cached environments found to remove.[/dim]")
     else:
         console.print(f"[green][OK][/green] Removed {count} cached virtual environment(s).")
+
+
+@main.command(name="ui")
+@click.option("--port", default=8765, type=int, help="Port to bind the web server to (default: 8765).")
+@click.option("--host", default="127.0.0.1", help="Host address to bind (default: 127.0.0.1).")
+@click.option("--no-browser", is_flag=True, default=False, help="Do not open browser automatically.")
+def ui_cmd(port: int, host: str, no_browser: bool):
+    """Launch the Runprint Interactive Web Dashboard (Reproducibility & Experiment Hub)."""
+    import webbrowser
+    from qr.ui.server import create_server
+
+    project_root = find_project_root()
+    if not project_root:
+        project_root = Path.cwd()
+        init_project(project_root)
+    qr_dir = get_qr_dir(project_root)
+
+    server = create_server(host=host, port=port, project_root=project_root, qr_dir=qr_dir)
+    url = f"http://{host}:{port}"
+
+    console.print()
+    console.print(
+        Panel.fit(
+            f"[bold cyan]Runprint Hub[/bold cyan] is live at: [bold underline green]{url}[/bold underline green]\n"
+            f"[dim]Project Root: {project_root}[/dim]\n"
+            f"[dim]QR Directory: {qr_dir}[/dim]\n"
+            f"[yellow]Press Ctrl+C to stop the server.[/yellow]",
+            title="[bold green]Experiment & Reproducibility Hub[/bold green]",
+            border_style="cyan",
+        )
+    )
+    console.print()
+
+    if not no_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("\n[dim]Stopping Runprint Hub web server...[/dim]")
+        server.shutdown()
+        server.server_close()
+        console.print("[green][OK] Runprint Hub stopped.[/green]")
+
+
+@main.command(name="dashboard", hidden=True)
+@click.option("--port", default=8765, type=int, help="Port to bind the web server to.")
+@click.option("--host", default="127.0.0.1", help="Host address to bind.")
+@click.option("--no-browser", is_flag=True, default=False, help="Do not open browser automatically.")
+def dashboard_cmd(port: int, host: str, no_browser: bool):
+    """Alias for 'qr ui'."""
+    ui_cmd(port=port, host=host, no_browser=no_browser)
 
 
 if __name__ == "__main__":

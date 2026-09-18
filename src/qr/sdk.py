@@ -177,12 +177,12 @@ def _get_run_id() -> Optional[str]:
 
 
 def _calculate_file_checksum(file_path: Path) -> Optional[str]:
-    """Calculate SHA256 of file if it exists and is under 500MB."""
+    """Calculate SHA256 of file using 1MB streaming chunks."""
     try:
-        if file_path.is_file() and file_path.stat().st_size <= 500 * 1024 * 1024:
+        if file_path.is_file():
             hasher = hashlib.sha256()
             with open(file_path, "rb") as f:
-                for chunk in iter(lambda: f.read(65536), b""):
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
                     hasher.update(chunk)
             return hasher.hexdigest()
     except Exception:
@@ -191,61 +191,103 @@ def _calculate_file_checksum(file_path: Path) -> Optional[str]:
 
 
 def calculate_path_fingerprint(target: Path) -> Optional[str]:
-    """Calculate SHA256 fingerprint for a file or directory (< 500MB)."""
+    """
+    Calculate deterministic SHA256 fingerprint for a file or directory.
+    Uses 1MB streaming chunks with no arbitrary size restrictions.
+    """
     try:
-        if not target.exists():
+        p = Path(target)
+        if not p.exists():
             return None
         hasher = hashlib.sha256()
-        if target.is_file():
-            if target.stat().st_size > 500 * 1024 * 1024:
-                return None
-            with open(target, "rb") as f:
-                for chunk in iter(lambda: f.read(65536), b""):
+        if p.is_file():
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
                     hasher.update(chunk)
             return f"sha256:{hasher.hexdigest()}"
-        elif target.is_dir():
-            files = sorted([p for p in target.rglob("*") if p.is_file()])
+        elif p.is_dir():
+            files = sorted([item for item in p.rglob("*") if item.is_file()])
             if len(files) > 1000:
                 for f in files[:1000]:
-                    rel = str(f.relative_to(target))
+                    rel = str(f.relative_to(p)).replace("\\", "/")
                     hasher.update(f"{rel}:{f.stat().st_size}".encode("utf-8"))
             else:
                 for f in files:
-                    rel = str(f.relative_to(target))
+                    rel = str(f.relative_to(p)).replace("\\", "/")
                     hasher.update(rel.encode("utf-8"))
-                    if f.stat().st_size <= 50 * 1024 * 1024:
-                        with open(f, "rb") as fp:
-                            for chunk in iter(lambda: fp.read(65536), b""):
-                                hasher.update(chunk)
+                    with open(f, "rb") as fp:
+                        for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                            hasher.update(chunk)
             return f"sha256:{hasher.hexdigest()}"
     except Exception:
         pass
     return None
 
 
-def log(metrics: Dict[str, Any]) -> None:
+def _resolve_dataset_path(uri: str) -> Optional[Path]:
+    """Resolve a URI or local path string to an existing Path if possible."""
+    clean_uri = uri
+    if clean_uri.startswith("file:///"):
+        clean_uri = clean_uri[8:]
+    elif clean_uri.startswith("file://"):
+        clean_uri = clean_uri[7:]
+    
+    p = Path(clean_uri)
+    if p.exists():
+        return p
+    try:
+        from qr.project import find_project_root
+        proj = find_project_root(Path.cwd())
+        if proj:
+            cand = proj / clean_uri
+            if cand.exists():
+                return cand
+    except Exception:
+        pass
+    return None
+
+
+def log_metric(
+    metrics: Dict[str, Any],
+    step: Optional[Union[int, float]] = None,
+    epoch: Optional[Union[int, float]] = None,
+) -> None:
     """
-    Append structured metrics to `metrics.jsonl`.
-    Adds an automatic timestamp if not already provided.
-    If run directly (without active run), buffers metrics until `qr.activate()` or `qr.run()`.
+    Append structured training/evaluation metrics to `metrics.jsonl`.
+    Flushed and fsynced to disk immediately to guarantee crash-tolerance.
     """
-    payload = {"timestamp": time.time(), **metrics}
+    payload: Dict[str, Any] = {"timestamp": time.time()}
+    if step is not None:
+        payload["step"] = step
+    if epoch is not None:
+        payload["epoch"] = epoch
+    payload.update(metrics)
+
     run_dir = _get_run_dir()
     if run_dir:
         metrics_path = run_dir / "metrics.jsonl"
         try:
             with open(metrics_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(payload) + "\n")
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
         except Exception:
             pass
     else:
         _BUFFERED_METRICS.append(payload)
 
 
-def params(parameters: Dict[str, Any]) -> None:
+# Backward-compatible alias
+metric_log = log_metric
+
+
+def log_config(parameters: Dict[str, Any]) -> None:
     """
-    Declare or update in-code hyperparameters/parameters.
-    Saved to manifest inputs and displayed in `qr show`.
+    Log hyperparameters and configuration parameters.
+    Atomically updates manifest.json and writes config.json immediately.
     """
     global _BUFFERED_PARAMS
     active_manifest = None
@@ -257,21 +299,29 @@ def params(parameters: Dict[str, Any]) -> None:
         active_manifest = _ACTIVE_MANIFEST
         active_storage = _ACTIVE_RUN_STORAGE
 
+    _BUFFERED_PARAMS.update(parameters)
+
     if active_manifest:
         active_manifest.inputs.parameters.update(parameters)
         if active_storage:
             try:
                 active_storage.save_manifest(active_manifest)
+                config_path = active_storage.run_dir / "config.json"
+                config_path.write_text(json.dumps(active_manifest.inputs.parameters, indent=2), encoding="utf-8")
             except Exception:
                 pass
-    else:
-        _BUFFERED_PARAMS.update(parameters)
 
 
-def artifact(path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
+# Backward-compatible aliases
+config_log = log_config
+params = log_config
+
+
+def log_artifact(path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
     """
     Register an output artifact reference (model checkpoint, eval report, plot, etc.).
     Records path, size, and checksum.
+    Immediately persists to manifest.json and artifacts.json on disk.
     """
     file_path = Path(path)
     size_bytes = file_path.stat().st_size if file_path.is_file() else None
@@ -279,7 +329,7 @@ def artifact(path: str, kind: Optional[str] = "generic", metadata: Optional[Dict
 
     record = {
         "path": str(path),
-        "kind": kind,
+        "kind": kind or "generic",
         "size_bytes": size_bytes,
         "checksum": checksum,
         "metadata": metadata or {},
@@ -303,19 +353,30 @@ def artifact(path: str, kind: Optional[str] = "generic", metadata: Optional[Dict
         _BUFFERED_ARTIFACTS.append(record)
 
 
-def input_dataset(name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
+# Backward-compatible aliases
+artifact = log_artifact
+artifact_log = log_artifact
+
+
+def log_dataset(name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
     """
     Declare an input dataset reference, version, and fingerprint.
+    Automatically calculates SHA256 fingerprint for local files or directories
+    if fingerprint is not explicitly provided.
+    Immediately updates manifest.json and inputs_datasets.json on disk.
     """
     fp = fingerprint
+    if fp and not fp.startswith("sha256:") and len(fp) == 64:
+        fp = f"sha256:{fp}"
+
     if not fp:
-        local_p = Path(uri)
-        if local_p.exists():
-            fp = calculate_path_fingerprint(local_p)
+        resolved_p = _resolve_dataset_path(uri)
+        if resolved_p:
+            fp = calculate_path_fingerprint(resolved_p)
 
     record = {
         "name": name,
-        "uri": uri,
+        "uri": str(uri),
         "version": version,
         "fingerprint": fp,
     }
@@ -334,12 +395,43 @@ def input_dataset(name: str, uri: str, version: Optional[str] = None, fingerprin
             datasets_path.write_text(json.dumps(datasets_list, indent=2), encoding="utf-8")
         except Exception:
             pass
+
+        active_manifest = None
+        active_storage = None
+        if _RUN_STACK:
+            active_manifest = _RUN_STACK[-1].manifest
+            active_storage = _RUN_STACK[-1].storage
+        elif _ACTIVE_MANIFEST:
+            active_manifest = _ACTIVE_MANIFEST
+            active_storage = _ACTIVE_RUN_STORAGE
+
+        if active_manifest and active_storage:
+            try:
+                from qr.manifest import DatasetInput
+                ds_item = DatasetInput(**record)
+                replaced = False
+                for i, existing in enumerate(active_manifest.inputs.datasets):
+                    if existing.name == ds_item.name:
+                        active_manifest.inputs.datasets[i] = ds_item
+                        replaced = True
+                        break
+                if not replaced:
+                    active_manifest.inputs.datasets.append(ds_item)
+                active_storage.save_manifest(active_manifest)
+            except Exception:
+                pass
     else:
         _BUFFERED_DATASETS.append(record)
 
 
-def note(text: str) -> None:
-    """Append an annotation to notes.jsonl."""
+# Backward-compatible aliases
+input_dataset = log_dataset
+dataset_log = log_dataset
+data_log = log_dataset
+
+
+def log_note(text: str) -> None:
+    """Append an annotation to notes.jsonl with immediate flush and fsync."""
     payload = {"timestamp": time.time(), "text": text}
     run_dir = _get_run_dir()
     if run_dir:
@@ -347,10 +439,79 @@ def note(text: str) -> None:
         try:
             with open(notes_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(payload) + "\n")
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
         except Exception:
             pass
     else:
         _BUFFERED_NOTES.append(payload)
+
+
+# Backward-compatible alias
+note = log_note
+
+
+def log(
+    data: Any = None,
+    type: Optional[str] = None,
+    step: Optional[Union[int, float]] = None,
+    epoch: Optional[Union[int, float]] = None,
+    **kwargs: Any,
+) -> None:
+    """
+    Universal logging entrypoint.
+    
+    Args:
+        data: The payload to log (dict of metrics/config, dataset name/dict, artifact path, or note text).
+        type: Optional explicit log type: 'metric' | 'config' | 'dataset' | 'artifact' | 'note'.
+              If None, automatically inferred:
+              - dict -> 'metric'
+              - str/other -> 'note'
+        step: Optional step index (for 'metric').
+        epoch: Optional epoch index (for 'metric').
+        **kwargs: Additional parameters for specific types:
+                  - For 'dataset': uri, version, fingerprint
+                  - For 'artifact': kind, metadata
+    """
+    t = type.lower() if type else None
+    if t == "metric" or (t is None and isinstance(data, dict)):
+        if isinstance(data, dict):
+            log_metric(data, step=step, epoch=epoch)
+    elif t == "config":
+        if isinstance(data, dict):
+            log_config(data)
+    elif t == "dataset":
+        if isinstance(data, dict):
+            log_dataset(
+                name=data.get("name", "dataset"),
+                uri=data.get("uri", data.get("path", "")),
+                version=data.get("version"),
+                fingerprint=data.get("fingerprint"),
+            )
+        else:
+            log_dataset(
+                name=str(data),
+                uri=kwargs.get("uri", str(data)),
+                version=kwargs.get("version"),
+                fingerprint=kwargs.get("fingerprint"),
+            )
+    elif t == "artifact":
+        log_artifact(
+            path=str(data),
+            kind=kwargs.get("kind", "generic"),
+            metadata=kwargs.get("metadata"),
+        )
+    elif t == "note":
+        log_note(str(data))
+    else:
+        if isinstance(data, dict):
+            log_metric(data, step=step, epoch=epoch)
+        else:
+            log_note(str(data))
+
 
 
 @contextlib.contextmanager
@@ -552,8 +713,8 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
 
 def _finalize_run(status: str = "completed", exit_code: int = 0) -> None:
     """Finalize the active in-process run and persist manifest & sqlite index."""
-    global _IS_FINALIZED, _ACTIVE_MANIFEST, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR
-    if _IS_FINALIZED or not _ACTIVE_MANIFEST or not _ACTIVE_RUN_STORAGE or not _ACTIVE_RUN_DIR:
+    global _IS_FINALIZED, _ACTIVE_MANIFEST, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR, _ACTIVE_RUN_ID, _BUFFERED_PARAMS
+    if not _ACTIVE_MANIFEST or not _ACTIVE_RUN_STORAGE or not _ACTIVE_RUN_DIR:
         return
 
     state = _RunState(
@@ -567,6 +728,13 @@ def _finalize_run(status: str = "completed", exit_code: int = 0) -> None:
     _finalize_state(state, status=status, exit_code=exit_code)
     _restore_streams()
     _IS_FINALIZED = True
+    _ACTIVE_RUN_ID = None
+    _ACTIVE_RUN_DIR = None
+    _ACTIVE_RUN_STORAGE = None
+    _ACTIVE_MANIFEST = None
+    _BUFFERED_PARAMS.clear()
+    os.environ.pop(ENV_RUN_ID, None)
+    os.environ.pop(ENV_RUN_DIR, None)
 
 
 def _atexit_handler():
@@ -591,6 +759,7 @@ def activate(
     command: Optional[List[str]] = None,
     finalize: Optional[bool] = None,
     params: Optional[Dict[str, Any]] = None,
+    force_new: bool = False,
 ) -> Optional[str]:
     """
     Activate QR experiment tracking directly from Python code.
@@ -614,6 +783,7 @@ def activate(
         finalize: Explicitly force finalization immediately (True) or keep open (False).
                   If None, auto-detected.
         params: In-code dictionary of hyperparameters/parameters to record.
+        force_new: If True, forces initialization of a new run even if a previous run state was active.
 
     Returns:
         The active run_id.
@@ -623,11 +793,7 @@ def activate(
     if params:
         _BUFFERED_PARAMS.update(params)
 
-    # 1. If already finalized in this process, return run_id
-    if _IS_FINALIZED and _ACTIVE_RUN_ID:
-        return _ACTIVE_RUN_ID
-
-    # 2. If running under `qr run` CLI wrapper
+    # 1. If running under `qr run` CLI wrapper
     cli_run_dir = os.environ.get(ENV_RUN_DIR)
     if cli_run_dir:
         target = Path(cli_run_dir)
@@ -635,14 +801,21 @@ def activate(
             _flush_buffers_to_dir(target)
         return os.environ.get(ENV_RUN_ID)
 
-    # 3. If an in-process run is already active and activate() is called again (e.g. at the end)
-    if _ACTIVE_RUN_DIR and not _IS_FINALIZED:
+    # 2. If an in-process run is already active and activate() is called again to finish
+    if not force_new and _ACTIVE_RUN_DIR and not _IS_FINALIZED:
         if _ACTIVE_MANIFEST and _BUFFERED_PARAMS:
             _ACTIVE_MANIFEST.inputs.parameters.update(_BUFFERED_PARAMS)
+        if tag and _ACTIVE_MANIFEST:
+            new_tags = [tag] if isinstance(tag, str) else list(tag)
+            for t in new_tags:
+                if t not in _ACTIVE_MANIFEST.tags:
+                    _ACTIVE_MANIFEST.tags.append(t)
+        finished_id = _ACTIVE_RUN_ID
         _finalize_run(status="completed", exit_code=0)
-        return _ACTIVE_RUN_ID
+        return finished_id
 
-    # 4. Initialize in-process run
+    # 3. Initialize in-process run
+    _IS_FINALIZED = False
     from qr.manifest import DatasetInput, RunInputs, RunManifest, Timestamps
     from qr.project import find_project_root, get_qr_dir, init_project, is_project_initialized
     from qr.snapshot.git import capture_git_snapshot
@@ -697,13 +870,19 @@ def activate(
     # Merge in-code params with CLI detected params
     detected_params.update(_BUFFERED_PARAMS)
 
+    if detected_params:
+        try:
+            (run_dir / "config.json").write_text(json.dumps(detected_params, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     tags_list = [tag] if isinstance(tag, str) else list(tag or [])
 
     tag_str = f" [magenta][{', '.join(tags_list)}][/magenta]" if tags_list else ""
     console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str} started [dim]({_format_timestamp(_PROCESS_START_ISO)})[/dim]")
 
-    # Check if buffered calls exist
-    has_buffered_data = bool(_BUFFERED_METRICS or _BUFFERED_ARTIFACTS or _BUFFERED_DATASETS or _BUFFERED_NOTES or _BUFFERED_PARAMS)
+    # Check if metrics were buffered before activate() was called
+    has_buffered_metrics = bool(_BUFFERED_METRICS)
 
     # Flush all buffers to run_dir
     _flush_buffers_to_dir(run_dir)
@@ -717,6 +896,12 @@ def activate(
             dataset_inputs = [DatasetInput(**item) for item in ds_data]
         except Exception:
             pass
+
+    curr_pid = os.getpid()
+    try:
+        (run_dir / "run.pid").write_text(str(curr_pid), encoding="utf-8")
+    except Exception:
+        pass
 
     manifest = RunManifest(
         run_id=run_id,
@@ -733,17 +918,33 @@ def activate(
             parameters=detected_params,
             datasets=dataset_inputs,
         ),
+        pid=curr_pid,
         status="running",
     )
     storage.save_manifest(manifest)
     _ACTIVE_MANIFEST = manifest
 
+    # Save to SQLite index immediately with status='running' for real-time visibility
+    try:
+        from qr.storage.index import RunIndex
+        db_path = qr_dir / "index.sqlite"
+        index = RunIndex(db_path)
+        index.upsert_run(manifest)
+    except Exception:
+        pass
+
     # Register safety hooks for process termination / exceptions
     atexit.register(_atexit_handler)
     sys.excepthook = _qr_excepthook
 
-    # Determine finalization behavior
-    should_finalize = finalize if finalize is not None else has_buffered_data
+    # Determine finalization behavior:
+    if finalize is not None:
+        should_finalize = bool(finalize)
+    elif force_new:
+        should_finalize = False
+    else:
+        # Auto-finalize only if metrics were logged before calling activate() (activate at end pattern)
+        should_finalize = has_buffered_metrics
 
     if should_finalize:
         _finalize_run(status="completed", exit_code=0)
@@ -756,8 +957,29 @@ def finish(status: str = "completed", exit_code: int = 0) -> None:
     _finalize_run(status=status, exit_code=exit_code)
 
 
-# Alias
-init = activate
+def init(
+    *,
+    tag: Optional[Union[str, List[str]]] = None,
+    parent: Optional[str] = None,
+    cwd: Optional[Union[str, Path]] = None,
+    command: Optional[List[str]] = None,
+    params: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """
+    Initialize a new QR experiment run at the start of training.
+    If a previous in-process run is still unfinalized, it is safely finalized first.
+    """
+    if _ACTIVE_RUN_DIR and not _IS_FINALIZED:
+        _finalize_run(status="completed", exit_code=0)
+    return activate(
+        tag=tag,
+        parent=parent,
+        cwd=cwd,
+        command=command,
+        finalize=False,
+        params=params,
+        force_new=True,
+    )
 
 
 class RunContext:
@@ -768,23 +990,62 @@ class RunContext:
         self.run_id = run_id
         self.run_dir = run_dir
 
-    def log(self, metrics: Dict[str, Any]) -> None:
-        log(metrics)
+    def log_metric(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None) -> None:
+        log_metric(metrics, step=step, epoch=epoch)
+
+    def log_config(self, parameters: Dict[str, Any]) -> None:
+        log_config(parameters)
+
+    def log_dataset(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
+        log_dataset(name, uri, version, fingerprint)
+
+    def log_artifact(self, path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
+        log_artifact(path, kind, metadata)
+
+    def log_note(self, text: str) -> None:
+        log_note(text)
+
+    def log(
+        self,
+        data: Any = None,
+        type: Optional[str] = None,
+        step: Optional[Union[int, float]] = None,
+        epoch: Optional[Union[int, float]] = None,
+        **kwargs: Any,
+    ) -> None:
+        log(data, type=type, step=step, epoch=epoch, **kwargs)
+
+    # Aliases
+    def metric_log(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None) -> None:
+        log_metric(metrics, step=step, epoch=epoch)
+
+    def config_log(self, parameters: Dict[str, Any]) -> None:
+        log_config(parameters)
 
     def artifact(self, path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
-        artifact(path, kind, metadata)
+        log_artifact(path, kind, metadata)
+
+    def artifact_log(self, path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
+        log_artifact(path, kind, metadata)
 
     def params(self, parameters: Dict[str, Any]) -> None:
-        params(parameters)
+        log_config(parameters)
 
     def note(self, text: str) -> None:
-        note(text)
+        log_note(text)
 
     def input_dataset(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
-        input_dataset(name, uri, version, fingerprint)
+        log_dataset(name, uri, version, fingerprint)
+
+    def dataset_log(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
+        log_dataset(name, uri, version, fingerprint)
+
+    def data_log(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
+        log_dataset(name, uri, version, fingerprint)
 
     def timer(self, name: str = "training_duration_seconds"):
         return timer(name)
+
 
 
 class _RunContextManager:
@@ -836,11 +1097,6 @@ class _RunContextManager:
         # Push stream tee
         _STREAM_STACK.push(storage.stdout_path, storage.stderr_path)
 
-        # Snapshots
-        git_snap = capture_git_snapshot(project_root, run_dir)
-        runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root)
-        hardware_snap = capture_hardware_snapshot()
-
         if self.command:
             cmd_list = list(self.command)
         else:
@@ -849,6 +1105,23 @@ class _RunContextManager:
         detected_configs, detected_params = _extract_cli_parameters(cmd_list)
         detected_params.update(self.params)
 
+        from qr.storage.index import extract_entrypoint, compute_execution_fingerprint
+        entrypoint_str = extract_entrypoint(cmd_list)
+        script_file = (work_dir / entrypoint_str).resolve() if entrypoint_str else None
+
+        # Snapshots
+        git_snap = capture_git_snapshot(project_root, run_dir)
+
+        fingerprint = compute_execution_fingerprint(
+            command=cmd_list,
+            git_commit=git_snap.commit if git_snap else None,
+            git_dirty=git_snap.dirty if git_snap else False,
+            parameters=detected_params,
+        )
+
+        runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root, script_path=script_file)
+        hardware_snap = capture_hardware_snapshot()
+
         tags_list = [self.tag] if isinstance(self.tag, str) else list(self.tag or [])
         start_iso = datetime.now(timezone.utc).isoformat()
         start_perf = time.perf_counter()
@@ -856,6 +1129,8 @@ class _RunContextManager:
         manifest = RunManifest(
             run_id=run_id,
             parent_run_id=parent_id,
+            entrypoint=entrypoint_str,
+            execution_fingerprint=fingerprint,
             tags=tags_list,
             command=cmd_list,
             cwd=str(work_dir),
@@ -867,6 +1142,7 @@ class _RunContextManager:
                 configs=detected_configs,
                 parameters=detected_params,
             ),
+            pid=os.getpid(),
             status="running",
         )
         storage.save_manifest(manifest)

@@ -35,3 +35,6 @@ ml_experiment/artifacts/
 .DS_Store
 Thumbs.db
 qr.cmd
+.agents/
+skills-lock.json
+*.code-workspace

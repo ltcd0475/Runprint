@@ -253,7 +253,9 @@ def run_rerun_preflight(
         elif ds.fingerprint:
             from qr.sdk import calculate_path_fingerprint
             current_fp = calculate_path_fingerprint(ds_path)
-            if current_fp == ds.fingerprint:
+            norm_curr = current_fp.removeprefix("sha256:") if current_fp else None
+            norm_orig = ds.fingerprint.removeprefix("sha256:") if ds.fingerprint else None
+            if norm_curr and norm_curr == norm_orig:
                 checks.append(
                     PreflightCheckItem(
                         name=f"Dataset: {ds.name}",

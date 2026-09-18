@@ -136,15 +136,120 @@ def capture_pip_freeze(env_dir: Path, python_executable: Optional[str] = None) -
     return None
 
 
+def extract_direct_packages(script_path: Optional[Path], env_dir: Path) -> Tuple[List[dict], Optional[str]]:
+    """Scan script AST for directly imported modules, map to PyPI distributions and versions."""
+    if not script_path or not script_path.is_file():
+        return [], None
+
+    import ast
+    import importlib.metadata as md
+
+    try:
+        source_text = script_path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source_text)
+    except Exception:
+        return [], None
+
+    imported_top_levels: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported_top_levels.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imported_top_levels.add(node.module.split(".")[0])
+
+    # Exclude standard library and built-ins
+    stdlib_names: Set[str] = set(getattr(sys, "stdlib_module_names", set()))
+    stdlib_names.update(getattr(sys, "builtin_module_names", ()))
+    # Common standard modules fallback
+    stdlib_names.update({"os", "sys", "re", "json", "time", "datetime", "math", "pathlib", "subprocess", "shutil", "typing", "collections", "itertools", "functools", "logging", "threading", "multiprocessing", "hashlib", "tempfile", "io", "urllib", "http", "unittest"})
+
+    direct_candidates = [m for m in imported_top_levels if m and m not in stdlib_names]
+    if not direct_candidates:
+        return [], None
+
+    try:
+        pkg_dists = md.packages_distributions()
+    except Exception:
+        pkg_dists = {}
+
+    packages_direct: List[dict] = []
+    lines_for_txt: List[str] = []
+
+    for mod in sorted(direct_candidates):
+        dist_names = pkg_dists.get(mod, [mod])
+        pkg_name = dist_names[0] if dist_names else mod
+        version = None
+        try:
+            version = md.version(pkg_name)
+        except Exception:
+            try:
+                version = md.version(mod)
+                pkg_name = mod
+            except Exception:
+                version = "unknown"
+
+        item = {
+            "module": mod,
+            "package": pkg_name,
+            "version": version or "unknown",
+        }
+        packages_direct.append(item)
+        lines_for_txt.append(f"{pkg_name}=={version}" if version and version != "unknown" else pkg_name)
+
+    rel_file = None
+    if packages_direct:
+        env_dir.mkdir(parents=True, exist_ok=True)
+        txt_file = env_dir / "direct-packages.txt"
+        json_file = env_dir / "direct-packages.json"
+        try:
+            txt_file.write_text("\n".join(lines_for_txt) + "\n", encoding="utf-8")
+            json_file.write_text(json.dumps(packages_direct, indent=2), encoding="utf-8")
+            rel_file = "environment/direct-packages.txt"
+        except Exception:
+            pass
+
+    return packages_direct, rel_file
+
+
+def extract_os_details() -> dict:
+    """Extract granular OS platform, build, release, and kernel specs."""
+    res = {
+        "system": platform.system(),
+        "platform": platform.platform(),
+        "release": platform.release(),
+        "version": platform.version(),
+        "machine": platform.machine(),
+        "architecture": platform.architecture()[0],
+    }
+    if platform.system() == "Windows" and hasattr(sys, "getwindowsversion"):
+        try:
+            wv = sys.getwindowsversion()
+            b = getattr(wv, "build", None)
+            res["build"] = b
+            res["windows_build"] = b
+            res["windows_major"] = getattr(wv, "major", None)
+            res["windows_minor"] = getattr(wv, "minor", None)
+            res["service_pack"] = getattr(wv, "service_pack", None)
+        except Exception:
+            pass
+    return res
+
+
 def capture_runtime_snapshot(
     run_dir: Path,
     repo_root: Optional[Path] = None,
     extra_allowed_keys: Optional[Set[str]] = None,
     python_executable: Optional[str] = None,
+    pid: Optional[int] = None,
+    script_path: Optional[Path] = None,
 ) -> RuntimeSnapshot:
-    """Capture runtime environment snapshot and save package lock."""
+    """Capture runtime environment snapshot, save package lock, direct packages, and record pid."""
     env_dir = run_dir / "environment"
     lock_rel = capture_pip_freeze(env_dir, python_executable=python_executable)
+    packages_direct, direct_file = extract_direct_packages(script_path, env_dir)
+    os_details = extract_os_details()
 
     os_desc = f"{platform.system()} {platform.release()} ({platform.machine()})"
 
@@ -164,11 +269,21 @@ def capture_runtime_snapshot(
         except Exception:
             pass
 
+    resolved_pid = pid or os.getpid()
+    try:
+        (run_dir / "run.pid").write_text(str(resolved_pid), encoding="utf-8")
+    except Exception:
+        pass
+
     return RuntimeSnapshot(
         os=os_desc,
         python_version=py_ver,
         python_executable=py_bin,
         packages_lock=lock_rel,
         env_vars=filter_environment_variables(repo_root=repo_root, extra_allowed_keys=extra_allowed_keys),
+        pid=resolved_pid,
+        os_details=os_details,
+        packages_direct=packages_direct,
+        packages_direct_file=direct_file,
     )
 

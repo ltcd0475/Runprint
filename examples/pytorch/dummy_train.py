@@ -23,8 +23,8 @@ def main():
     cfg_str = f" [config: {args.config}]" if args.config else ""
     print(f"Starting training with epochs={args.epochs}, lr={args.lr}{cfg_str}")
 
-    # Declare dataset input provenance
-    qr.input_dataset(
+    # Declare dataset input provenance (qr.log_dataset or qr.input_dataset)
+    qr.log_dataset(
         name="synthetic_vision_dataset",
         uri="/data/synthetic_v1",
         version="v1.0",
@@ -41,12 +41,12 @@ def main():
 
         print(f"Epoch {epoch}/{args.epochs} - loss: {loss:.4f} - accuracy: {accuracy:.4f}")
 
-        # Structured metric logging
-        qr.log({
+        # Structured metric logging (fsynced to disk immediately)
+        qr.log_metric({
             "epoch": epoch,
             "loss": round(loss, 4),
             "accuracy": round(accuracy, 4),
-        })
+        }, step=epoch, epoch=epoch)
 
     # Save a dummy model checkpoint artifact
     checkpoint_dir = Path("checkpoints")
@@ -55,7 +55,7 @@ def main():
     checkpoint_file.write_text(f"dummy model weights (accuracy={accuracy:.4f})\n", encoding="utf-8")
 
     # Register artifact reference
-    qr.artifact(str(checkpoint_file), kind="model", metadata={"accuracy": accuracy})
+    qr.log_artifact(str(checkpoint_file), kind="model", metadata={"accuracy": accuracy})
 
     print("Training finished! Checkpoint saved.")
 

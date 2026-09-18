@@ -303,3 +303,92 @@ def test_sdk_with_run_nested_parent_child(monkeypatch, tmp_path):
     _reset_sdk_state()
 
 
+def test_consistent_logging_aliases(tmp_path: Path):
+    from qr.sdk import _get_run_dir, _reset_sdk_state
+
+    _reset_sdk_state()
+    qr.init(tag="aliases_test", cwd=tmp_path)
+
+    # 1. Test dataset_log and data_log
+    sample_data = tmp_path / "data.csv"
+    sample_data.write_text("a,b\n1,2\n", encoding="utf-8")
+
+    qr.dataset_log("ds1", str(sample_data), version="v1")
+    qr.data_log("ds2", str(sample_data), version="v2")
+
+    # 2. Test artifact_log
+    sample_model = tmp_path / "model.bin"
+    sample_model.write_bytes(b"dummy model")
+    qr.artifact_log(str(sample_model), kind="checkpoint")
+
+    run_dir = _get_run_dir()
+    assert run_dir is not None
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    ds_names = [d["name"] for d in manifest["inputs"]["datasets"]]
+    assert "ds1" in ds_names
+    assert "ds2" in ds_names
+
+    artifacts_data = json.loads((run_dir / "artifacts.json").read_text(encoding="utf-8"))
+    art_paths = [a["path"] for a in artifacts_data]
+    assert str(sample_model) in art_paths
+
+    qr.finish()
+    _reset_sdk_state()
+
+
+def test_log_prefix_and_universal_log_type(tmp_path: Path):
+    from qr.sdk import _get_run_dir, _reset_sdk_state
+
+    _reset_sdk_state()
+    qr.init(tag="log_prefix_test", cwd=tmp_path)
+
+    # 1. Test log_* functions
+    qr.log_config({"learning_rate": 0.001, "batch_size": 64})
+    
+    sample_file = tmp_path / "dataset.json"
+    sample_file.write_text('{"train": [1, 2, 3]}', encoding="utf-8")
+    qr.log_dataset("TrainSet", str(sample_file), version="v1.0")
+
+    qr.log_metric({"loss": 0.35, "accuracy": 0.88}, step=10, epoch=1)
+
+    sample_art = tmp_path / "weights.pt"
+    sample_art.write_bytes(b"checkpoint")
+    qr.log_artifact(str(sample_art), kind="model")
+
+    qr.log_note("First epoch done")
+
+    # 2. Test universal qr.log(type=...)
+    qr.log({"learning_rate": 0.0005}, type="config")
+    qr.log({"loss": 0.25, "accuracy": 0.92}, type="metric", step=20, epoch=2)
+    qr.log("TrainSet2", type="dataset", uri=str(sample_file), version="v2.0")
+    qr.log(str(sample_art), type="artifact", kind="weights")
+    qr.log("Second epoch done", type="note")
+
+    run_dir = _get_run_dir()
+    assert run_dir is not None
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["inputs"]["parameters"]["learning_rate"] == 0.0005
+    assert manifest["inputs"]["parameters"]["batch_size"] == 64
+
+    ds_names = [d["name"] for d in manifest["inputs"]["datasets"]]
+    assert "TrainSet" in ds_names
+    assert "TrainSet2" in ds_names
+
+    metrics_lines = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text(encoding="utf-8").strip().splitlines()]
+    assert len(metrics_lines) == 2
+    assert metrics_lines[0]["loss"] == 0.35
+    assert metrics_lines[1]["loss"] == 0.25
+
+    notes_lines = [json.loads(line) for line in (run_dir / "notes.jsonl").read_text(encoding="utf-8").strip().splitlines()]
+    assert len(notes_lines) == 2
+    assert notes_lines[0]["text"] == "First epoch done"
+    assert notes_lines[1]["text"] == "Second epoch done"
+
+    qr.finish()
+    _reset_sdk_state()
+
+
+
+

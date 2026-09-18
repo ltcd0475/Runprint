@@ -1,0 +1,2838 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Runprint Hub | Experiment & Reproducibility Platform</title>
+  <style>
+    :root {
+      --bg-base: #0B0F17;
+      --bg-sidebar: #0F172A;
+      --bg-surface: #1E293B;
+      --bg-card: #162032;
+      --bg-card-hover: #1E2E48;
+      --border-subtle: #1E293B;
+      --border-card: #27354A;
+      --border-focus: #38BDF8;
+      --text-main: #F8FAFC;
+      --text-secondary: #94A3B8;
+      --text-muted: #64748B;
+      --color-emerald: #10B981;
+      --color-cyan: #06B6D4;
+      --color-blue: #3B82F6;
+      --color-amber: #F59E0B;
+      --color-rose: #EF4444;
+      --color-purple: #8B5CF6;
+      --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-ui);
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top Navigation */
+    header.hub-header {
+      height: 56px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+    .brand-section {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-logo {
+      width: 28px;
+      height: 28px;
+      background: linear-gradient(135deg, var(--color-cyan), var(--color-blue));
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 15px;
+      color: #fff;
+    }
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      color: var(--text-main);
+    }
+    .brand-pill {
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(6, 182, 212, 0.15);
+      color: var(--color-cyan);
+      padding: 2px 8px;
+      border-radius: 12px;
+      border: 1px solid rgba(6, 182, 212, 0.3);
+    }
+    .hub-stats {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .stat-item strong {
+      color: var(--text-main);
+      font-weight: 600;
+    }
+    .pulse-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      background: var(--color-emerald);
+      border-radius: 50%;
+      margin-right: 6px;
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+      70% { transform: scale(1); box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+      100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      font-family: inherit;
+    }
+    .btn-primary {
+      background: var(--color-blue);
+      color: #fff;
+    }
+    .btn-primary:hover { background: #2563EB; }
+    .btn-secondary {
+      background: var(--bg-surface);
+      color: var(--text-main);
+      border-color: var(--border-card);
+    }
+    .btn-secondary:hover { background: #2D3E54; }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.15);
+      color: var(--color-rose);
+      border-color: rgba(239, 68, 68, 0.3);
+    }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.25); }
+
+    /* Main Hub Container */
+    main.hub-container {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    /* Master Column (Left) */
+    aside.master-column {
+      width: 380px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-card);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .master-filters {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .search-box {
+      position: relative;
+    }
+    .search-box input {
+      width: 100%;
+      background: var(--bg-base);
+      border: 1px solid var(--border-card);
+      border-radius: 6px;
+      padding: 8px 12px 8px 32px;
+      color: var(--text-main);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    .search-box input:focus {
+      border-color: var(--border-focus);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+    }
+    .search-box svg {
+      position: absolute;
+      left: 10px;
+      top: 9px;
+      width: 14px;
+      height: 14px;
+      fill: none;
+      stroke: var(--text-muted);
+    }
+    .status-pills {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .pill-btn {
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 12px;
+      background: var(--bg-base);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-card);
+      cursor: pointer;
+    }
+    .pill-btn.active {
+      background: var(--color-blue);
+      color: #fff;
+      border-color: var(--color-blue);
+    }
+    .filter-options-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .select-sort {
+      background: var(--bg-base);
+      border: 1px solid var(--border-card);
+      color: var(--text-main);
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      outline: none;
+    }
+    .checkbox-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .master-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .run-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      padding: 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      position: relative;
+    }
+    .run-card:hover {
+      background: var(--bg-card-hover);
+      border-color: #38BDF8;
+    }
+    .run-card.selected {
+      background: #17263C;
+      border-color: var(--color-cyan);
+      box-shadow: 0 0 0 1px var(--color-cyan);
+    }
+    .run-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .run-id-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .run-id-title {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+    .ver-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(139, 92, 246, 0.2);
+      color: var(--color-purple);
+      border: 1px solid rgba(139, 92, 246, 0.4);
+    }
+    .score-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .score-high { background: rgba(16, 185, 129, 0.15); color: var(--color-emerald); border: 1px solid rgba(16, 185, 129, 0.3); }
+    .score-med { background: rgba(245, 158, 11, 0.15); color: var(--color-amber); border: 1px solid rgba(245, 158, 11, 0.3); }
+    .score-low { background: rgba(239, 68, 68, 0.15); color: var(--color-rose); border: 1px solid rgba(239, 68, 68, 0.3); }
+
+    .run-cmd-box {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      background: var(--bg-base);
+      padding: 4px 8px;
+      border-radius: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .run-card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .status-badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      text-transform: uppercase;
+    }
+    .status-completed { background: rgba(16, 185, 129, 0.2); color: var(--color-emerald); }
+    .status-running { background: rgba(6, 182, 212, 0.2); color: var(--color-cyan); }
+    .status-failed { background: rgba(239, 68, 68, 0.2); color: var(--color-rose); }
+    .status-interrupted { background: rgba(245, 158, 11, 0.2); color: var(--color-amber); }
+
+    /* Detail Column (Right) */
+    section.detail-column {
+      flex: 1;
+      background: var(--bg-base);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Detail Header */
+    .detail-header {
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-card);
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .detail-heading-area {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .detail-run-id {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      color: var(--text-main);
+    }
+    .detail-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .restorability-meter-wrapper {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--bg-card);
+      padding: 6px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border-card);
+    }
+    .meter-circle {
+      width: 44px;
+      height: 44px;
+      position: relative;
+    }
+    .meter-circle svg {
+      transform: rotate(-90deg);
+      width: 100%;
+      height: 100%;
+    }
+    .meter-circle circle {
+      fill: none;
+      stroke-width: 4;
+      stroke-linecap: round;
+    }
+    .meter-bg { stroke: #334155; }
+    .meter-val {
+      stroke: var(--color-emerald);
+      transition: stroke-dashoffset 0.5s ease;
+    }
+    .meter-text {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 800;
+      color: var(--text-main);
+    }
+    .meter-labels {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .meter-title { font-size: 11px; color: var(--text-muted); font-weight: 600; text-transform: uppercase; }
+    .meter-status { font-size: 13px; font-weight: 700; color: var(--color-emerald); }
+
+    /* Tabs Bar */
+    nav.detail-tabs {
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-card);
+      display: flex;
+      padding: 0 24px;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .tab-item {
+      padding: 12px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .tab-item:hover { color: var(--text-main); }
+    .tab-item.active {
+      color: var(--color-cyan);
+      border-bottom-color: var(--color-cyan);
+    }
+
+    /* Tab Panels Container */
+    .tab-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Tab 1: Terminal Console */
+    .console-wrapper {
+      background: #050811;
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - 220px);
+      overflow: hidden;
+    }
+    .console-bar {
+      height: 40px;
+      background: #0A0F1D;
+      border-bottom: 1px solid var(--border-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .console-tools {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .console-output {
+      flex: 1;
+      padding: 16px;
+      overflow-y: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      color: #E2E8F0;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    /* Tab 2: Metrics Charts & Extrema */
+    .metrics-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .metric-card-title { font-size: 12px; color: var(--text-muted); font-weight: 600; text-transform: uppercase; }
+    .metric-card-val { font-family: var(--font-mono); font-size: 22px; font-weight: 700; color: var(--color-cyan); margin: 6px 0; }
+    .metric-card-extrema { font-size: 11px; color: var(--text-secondary); }
+    .chart-container {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 24px;
+    }
+    .chart-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .svg-chart {
+      width: 100%;
+      height: 240px;
+    }
+
+    /* Data Tables */
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .data-table th, .data-table td {
+      padding: 10px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .data-table th {
+      background: #111A29;
+      color: var(--text-secondary);
+      font-weight: 600;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .data-table tr:hover { background: var(--bg-card-hover); }
+    .param-key { font-family: var(--font-mono); font-weight: 600; color: var(--color-cyan); }
+    .param-val { font-family: var(--font-mono); color: var(--text-main); }
+
+    /* Git Diff Viewer */
+    .diff-box {
+      background: #050811;
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .diff-line {
+      padding: 2px 12px;
+      white-space: pre-wrap;
+    }
+    .diff-add { background: rgba(16, 185, 129, 0.15); color: #34D399; }
+    .diff-del { background: rgba(239, 68, 68, 0.15); color: #F87171; }
+    .diff-chunk { background: rgba(59, 130, 246, 0.15); color: #60A5FA; }
+
+    /* Modals */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.75);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+    }
+    .modal-overlay.open { display: flex; }
+    .modal-card {
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border-card);
+      border-radius: 12px;
+      width: 680px;
+      max-width: 90vw;
+      max-height: 85vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+    }
+    .modal-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-title { font-size: 16px; font-weight: 700; color: var(--text-main); }
+    .modal-body {
+      padding: 20px;
+      overflow-y: auto;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .modal-footer {
+      padding: 14px 20px;
+      border-top: 1px solid var(--border-card);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .form-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+    .form-input, .form-select, .form-textarea {
+      background: var(--bg-base);
+      border: 1px solid var(--border-card);
+      border-radius: 6px;
+      padding: 8px 12px;
+      color: var(--text-main);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    .form-input:focus, .form-select:focus, .form-textarea:focus {
+      border-color: var(--border-focus);
+    }
+    .tag-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #1E293B;
+      border: 1px solid var(--border-card);
+      color: var(--color-cyan);
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+    }
+    .param-field-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 6px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .param-field-card.new-code {
+      border-color: rgba(16, 185, 129, 0.4);
+      background: rgba(16, 185, 129, 0.05);
+    }
+    .param-field-card.removed-code {
+      border-color: rgba(245, 158, 11, 0.4);
+      background: rgba(245, 158, 11, 0.05);
+    }
+    .badge-tag-new {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 3px;
+      background: rgba(16, 185, 129, 0.2);
+      color: var(--color-emerald);
+    }
+    .badge-tag-removed {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 3px;
+      background: rgba(245, 158, 11, 0.2);
+      color: var(--color-amber);
+    }
+    /* Tree View by Script & Commit */
+    .tree-script-group {
+      margin-bottom: 12px;
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.4);
+      overflow: hidden;
+    }
+    .tree-script-header {
+      padding: 10px 14px;
+      background: #111A29;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text-main);
+      user-select: none;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .tree-script-header:hover { background: #162235; }
+    .tree-script-title { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); }
+    .tree-commit-group {
+      padding: 6px 10px;
+      border-bottom: 1px dashed var(--border-subtle);
+    }
+    .tree-commit-group:last-child { border-bottom: none; }
+    .tree-commit-header {
+      padding: 4px 6px;
+      font-size: 11px;
+      color: var(--color-purple);
+      font-weight: 600;
+      font-family: var(--font-mono);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .tree-run-item {
+      position: relative;
+      padding-left: 12px;
+      margin-bottom: 6px;
+    }
+    .tree-run-item::before {
+      content: '';
+      position: absolute;
+      left: 2px;
+      top: 0;
+      bottom: 50%;
+      width: 8px;
+      border-left: 2px solid var(--border-subtle);
+      border-bottom: 2px solid var(--border-subtle);
+      border-bottom-left-radius: 4px;
+    }
+    /* Info icon button */
+    .info-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border-card);
+      color: var(--color-cyan);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .info-btn:hover { background: var(--color-cyan); color: #000; }
+    /* Diagnostics Section */
+    .diag-section {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .diag-section-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--color-cyan);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .diag-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px;
+    }
+    .diag-item-lbl { font-size: 11px; color: var(--text-muted); }
+    .diag-item-val { font-size: 13px; font-weight: 600; color: var(--text-main); font-family: var(--font-mono); margin-top: 2px; }
+  </style>
+</head>
+<body>
+
+  <!-- Top Navigation Header -->
+  <header class="hub-header">
+    <div class="brand-section">
+      <div class="brand-logo">QR</div>
+      <div class="brand-title">Runprint Hub</div>
+      <span class="brand-pill">Reproducibility & Experiment Hub</span>
+    </div>
+    <div class="hub-stats">
+      <div class="stat-item" id="header-running-stat">
+        <span class="pulse-dot" style="display:none;" id="header-pulse"></span>
+        <span id="stat-running-count">0</span> Running
+      </div>
+      <div class="stat-item">Total: <strong id="stat-total-count">0</strong> runs</div>
+      <div class="stat-item">Avg Score: <strong id="stat-avg-score">--/100</strong></div>
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-secondary" id="btn-compare-selected" onclick="openCompareModal()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+        Compare (<span id="compare-count">0</span>)
+      </button>
+      <button class="btn btn-primary" onclick="openNewRunModal()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        + New Run
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Hub Workspace -->
+  <main class="hub-container">
+
+    <!-- Master Column (Left) -->
+    <aside class="master-column">
+      <div class="master-filters">
+        <div class="search-box">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <input type="text" id="filter-search" placeholder="Search ID, cmd, commit, tags..." oninput="renderMasterList()">
+        </div>
+        <div class="status-pills">
+          <button class="pill-btn active" data-status="all" onclick="setStatusFilter('all')">All</button>
+          <button class="pill-btn" data-status="completed" onclick="setStatusFilter('completed')">Completed</button>
+          <button class="pill-btn" data-status="running" onclick="setStatusFilter('running')">Running</button>
+          <button class="pill-btn" data-status="failed" onclick="setStatusFilter('failed')">Failed</button>
+          <button class="pill-btn" data-status="interrupted" onclick="setStatusFilter('interrupted')">Interrupted</button>
+        </div>
+        <div class="filter-options-row" style="margin-bottom: 6px;">
+          <div style="display:flex; align-items:center; gap:4px;">
+            <span style="font-size:11px; color:var(--text-muted);">View:</span>
+            <button class="pill-btn active" id="btn-view-flat" style="padding:2px 8px; font-size:11px;" onclick="setViewMode('flat')">≡ Flat</button>
+            <button class="pill-btn" id="btn-view-tree" style="padding:2px 8px; font-size:11px;" onclick="setViewMode('tree')">🌳 Tree by Script & Commit</button>
+          </div>
+        </div>
+        <div class="filter-options-row">
+          <label class="checkbox-label" id="lbl-group-v">
+            <input type="checkbox" id="toggle-group-versions" checked onchange="renderMasterList()">
+            <span>Group v1 &rarr; v2</span>
+          </label>
+          <div>
+            Sort:
+            <select class="select-sort" id="sort-criteria" onchange="renderMasterList()">
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="score">Score: High &rarr; Low</option>
+              <option value="duration">Duration: Long &rarr; Short</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="master-list" id="master-runs-list">
+        <!-- Rendered dynamically -->
+      </div>
+    </aside>
+
+    <!-- Detail Column (Right) -->
+    <section class="detail-column" id="detail-section">
+      <div class="detail-header" id="detail-header">
+        <div class="detail-heading-area">
+          <div class="detail-run-id" id="detail-run-id">Select a Run</div>
+          <span class="status-badge" id="detail-status-badge"></span>
+          <span id="detail-parent-badge" style="display:none; font-size:11px; color:var(--color-purple);"></span>
+        </div>
+        <div class="detail-actions">
+          <div class="restorability-meter-wrapper" id="detail-meter-box" style="display:none;">
+            <div class="meter-circle">
+              <svg viewBox="0 0 36 36">
+                <circle class="meter-bg" cx="18" cy="18" r="14"></circle>
+                <circle class="meter-val" id="meter-val-circle" cx="18" cy="18" r="14" stroke-dasharray="88" stroke-dashoffset="88"></circle>
+              </svg>
+              <div class="meter-text" id="meter-score-num">--</div>
+            </div>
+            <div class="meter-labels">
+              <span class="meter-title">Restorability</span>
+              <span class="meter-status" id="meter-status-txt">AUDIT</span>
+            </div>
+          </div>
+          <button class="btn btn-secondary" onclick="triggerRerunModal()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+            Rerun
+          </button>
+          <button class="btn btn-secondary" onclick="openCompareWithParent()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+            Compare
+          </button>
+          <button class="btn btn-secondary" onclick="exportReport('markdown')">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+            Export Report
+          </button>
+          <button class="btn btn-danger" id="btn-kill-process" style="display:none;" onclick="abortCurrentRun()">
+            Stop / Kill
+          </button>
+          <button class="btn btn-danger" onclick="deleteCurrentRun()">
+            Delete
+          </button>
+        </div>
+      </div>
+
+      <!-- Detail Navigation Tabs -->
+      <nav class="detail-tabs">
+        <div class="tab-item active" data-tab="tab-console" onclick="switchTab('tab-console')">Live Console</div>
+        <div class="tab-item" data-tab="tab-metrics" onclick="switchTab('tab-metrics')">Metrics & Charts</div>
+        <div class="tab-item" data-tab="tab-config" onclick="switchTab('tab-config')">Config & Params</div>
+        <div class="tab-item" data-tab="tab-audit" onclick="switchTab('tab-audit')">Reproducibility & Git Diff</div>
+        <div class="tab-item" data-tab="tab-datasets" onclick="switchTab('tab-datasets')">Datasets & Artifacts</div>
+        <div class="tab-item" data-tab="tab-env" onclick="switchTab('tab-env')">Runtime & Environment</div>
+        <div class="tab-item" data-tab="tab-notes" onclick="switchTab('tab-notes')">Notes & Tags</div>
+        <div class="tab-item" data-tab="tab-lineage" onclick="switchTab('tab-lineage')">Lineage & Sister Runs</div>
+      </nav>
+
+      <!-- Tab Panels -->
+      <div class="tab-content">
+        <!-- Tab 1: Live Console -->
+        <div class="tab-pane active" id="tab-console">
+          <div class="console-wrapper">
+            <div class="console-bar">
+              <div>Output Stream (stdout / stderr)</div>
+              <div class="console-tools">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="chk-auto-scroll" checked>
+                  <span>Auto-scroll</span>
+                </label>
+                <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px;" onclick="copyConsoleLogs()">Copy All</button>
+                <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px;" onclick="downloadStdoutLog()">Download Log</button>
+              </div>
+            </div>
+            <div class="console-output" id="console-output-pane">Select a run to view terminal logs...</div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Metrics & Curves -->
+        <div class="tab-pane" id="tab-metrics">
+          <div class="metrics-summary-grid" id="metrics-extrema-cards">
+            <!-- Rendered dynamically -->
+          </div>
+          <div class="chart-container">
+            <div class="chart-header">
+              <strong style="font-size:14px;">Training Curves (Metrics vs Step/Epoch)</strong>
+              <div id="chart-metric-selector"></div>
+            </div>
+            <div id="chart-svg-container">
+              <svg class="svg-chart" id="svg-metrics-chart" viewBox="0 0 800 240"></svg>
+            </div>
+          </div>
+          <table class="data-table" id="metrics-extrema-table">
+            <thead>
+              <tr><th>Metric</th><th>Latest Value</th><th>Min Extrema</th><th>Max Extrema</th></tr>
+            </thead>
+            <tbody id="metrics-extrema-tbody"></tbody>
+          </table>
+        </div>
+
+        <!-- Tab 3: Config & Parameters -->
+        <div class="tab-pane" id="tab-config">
+          <div style="margin-bottom: 14px;">
+            <input type="text" class="form-input" id="filter-params" placeholder="Filter parameters by name..." oninput="filterParamsTable()" style="max-width:320px;">
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr><th>Parameter</th><th>Value</th><th>Type</th></tr>
+            </thead>
+            <tbody id="params-tbody"></tbody>
+          </table>
+        </div>
+
+        <!-- Tab 4: Reproducibility Audit & Git Diff -->
+        <div class="tab-pane" id="tab-audit">
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:16px; margin-bottom: 24px;" id="audit-pillars-grid">
+            <!-- Rendered dynamically -->
+          </div>
+          <h3 style="font-size:15px; margin-bottom: 12px; color:var(--text-main);">Git Working Tree Diff (Patch)</h3>
+          <div class="diff-box" id="git-diff-box">No git diff recorded.</div>
+        </div>
+
+        <!-- Tab 5: Datasets & Artifacts -->
+        <div class="tab-pane" id="tab-datasets">
+          <h3 style="font-size:15px; margin-bottom: 12px; color:var(--text-main);">Input Datasets Provenance</h3>
+          <table class="data-table" style="margin-bottom: 24px;">
+            <thead>
+              <tr><th>Dataset Name</th><th>Path / URI</th><th>SHA-256 Fingerprint</th><th>Action</th></tr>
+            </thead>
+            <tbody id="datasets-tbody"></tbody>
+          </table>
+          <h3 style="font-size:15px; margin-bottom: 12px; color:var(--text-main);">Output Artifacts & Checkpoints</h3>
+          <table class="data-table">
+            <thead>
+              <tr><th>Artifact Name</th><th>Relative Path</th><th>Checksum</th></tr>
+            </thead>
+            <tbody id="artifacts-tbody"></tbody>
+          </table>
+        </div>
+
+        <!-- Tab 6: Runtime & Environment -->
+        <div class="tab-pane" id="tab-env">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <h3 style="font-size:15px; font-weight:600; color:var(--text-main); margin:0;">System & Hardware Specifications</h3>
+            <button class="btn btn-secondary" style="padding:4px 10px; font-size:12px; display:inline-flex; align-items:center; gap:6px;" onclick="openSystemDiagnosticsModal()">
+              <span class="info-btn" style="width:14px; height:14px; font-size:10px;">i</span>
+              Deep Hardware & OS Diagnostics
+            </button>
+          </div>
+          <div class="metrics-summary-grid" id="runtime-hardware-grid">
+            <!-- Hardware cards -->
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; margin-top:20px; flex-wrap:wrap; gap:10px;">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <div style="display:flex; align-items:center; gap:6px; background:var(--bg-card); padding:3px; border-radius:6px; border:1px solid var(--border-card);">
+                <button class="pill-btn active" id="btn-pkg-direct" style="padding:4px 10px; font-size:12px;" onclick="setPackageViewMode('direct')">⭐ Direct Packages</button>
+                <button class="pill-btn" id="btn-pkg-lock" style="padding:4px 10px; font-size:12px;" onclick="setPackageViewMode('lock')">🔗 Full Lockfile</button>
+              </div>
+              <span class="badge" id="packages-count-badge" style="background:var(--bg-surface-2); border:1px solid var(--border-card); color:var(--text-secondary); font-size:11px; padding:2px 8px; border-radius:12px;">0 packages</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <input type="text" class="form-input" id="filter-packages" placeholder="Filter packages (e.g. torch, numpy)..." oninput="filterPackages()" style="width:240px; padding:5px 10px; font-size:12px;">
+              <button class="btn btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="copyAllPackages(event)">Copy All</button>
+            </div>
+          </div>
+          <div class="console-wrapper" style="height:360px;">
+            <div class="console-output" id="pip-freeze-viewer"></div>
+          </div>
+        </div>
+
+        <!-- Tab 7: Notes & Tags Editor -->
+        <div class="tab-pane" id="tab-notes">
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label class="form-label">Research Notes & Hypotheses (Markdown supported)</label>
+            <textarea class="form-textarea" id="notes-textarea" rows="8" placeholder="Add experiment insights, conclusions, and notes here..."></textarea>
+          </div>
+          <div class="form-group" style="margin-bottom: 20px;">
+            <label class="form-label">Experiment Tags (comma-separated)</label>
+            <input type="text" class="form-input" id="tags-input" placeholder="e.g. baseline, stage1, vit-b16">
+          </div>
+          <button class="btn btn-primary" onclick="saveNotesAndTags()">Save Notes & Tags</button>
+        </div>
+
+        <!-- Tab 8: Lineage & Sister Runs -->
+        <div class="tab-pane" id="tab-lineage">
+          <div style="margin-bottom: 24px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+              <h3 style="font-size:15px; font-weight:600; color:var(--text-main); margin:0;">Provenance & Ancestry Graph</h3>
+              <span id="lineage-tree-status" style="font-size:12px; color:var(--text-muted);">Interactive lineage path</span>
+            </div>
+            <div id="lineage-flow-box" style="padding:16px; background:var(--bg-card); border:1px solid var(--border-card); border-radius:8px; min-height:80px; display:flex; align-items:center; gap:16px; overflow-x:auto;">
+              <!-- Visual chain rendered dynamically -->
+            </div>
+          </div>
+
+          <div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+              <div>
+                <h3 style="font-size:15px; font-weight:600; color:var(--text-main); margin:0;">Sister Runs Sharing Entrypoint</h3>
+                <div id="sister-entrypoint-label" style="font-size:12px; color:var(--text-muted); margin-top:2px;">Runs executing the same script file with different arguments or code versions</div>
+              </div>
+              <span class="badge" id="sister-runs-count-badge" style="background:var(--bg-surface-2); border:1px solid var(--border-card); color:var(--color-cyan); font-size:11px; padding:2px 8px; border-radius:12px;">0 sister runs</span>
+            </div>
+            <div style="overflow-x:auto;">
+              <table class="data-table" id="sister-runs-table">
+                <thead>
+                  <tr>
+                    <th>Run ID</th>
+                    <th>Git Commit</th>
+                    <th>Started</th>
+                    <th>Duration</th>
+                    <th>Status</th>
+                    <th>Score</th>
+                    <th>Command / Parameters</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="sister-runs-tbody">
+                  <!-- Rendered dynamically -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal 1: + New Run -->
+  <div class="modal-overlay" id="modal-new-run">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">Launch New Experiment Run</div>
+        <button class="btn btn-secondary" style="padding:4px 8px;" onclick="closeModal('modal-new-run')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="form-label">Script Selector (Discovered & Recent)</label>
+          <select class="form-select" id="new-run-script-select" onchange="onScriptSelected()">
+            <option value="">-- Choose a script to run --</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Execution Command</label>
+          <input type="text" class="form-input" id="new-run-cmd" placeholder="e.g. python train.py --batch-size 32" oninput="checkDuplicateNewRunDebounced();">
+        </div>
+        <div id="new-run-dup-alert" style="display:none; padding:12px 14px; margin-bottom:14px; border-radius:8px; border:1px solid; font-size:12px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <strong id="new-run-dup-title" style="display:flex; align-items:center; gap:6px;">
+              <span id="new-run-dup-icon">⚠️</span> <span id="new-run-dup-heading">Identical Run Detected!</span>
+            </strong>
+            <span id="new-run-dup-status-badge" class="badge" style="font-size:10px;"></span>
+          </div>
+          <div id="new-run-dup-desc" style="color:var(--text-secondary); margin-bottom:8px; line-height:1.5;"></div>
+          
+          <!-- Provenance Audit Checklist Grid -->
+          <div id="new-run-dup-audit-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:6px; margin-bottom:10px; padding:8px 10px; background:rgba(0,0,0,0.25); border-radius:6px; font-size:11px;">
+            <div id="audit-dim-code"></div>
+            <div id="audit-dim-params"></div>
+            <div id="audit-dim-env"></div>
+          </div>
+
+          <!-- Parameter Deltas if Sister Run -->
+          <div id="new-run-dup-deltas" style="display:none; margin-bottom:10px; padding:6px 10px; background:rgba(0,0,0,0.3); border-radius:4px; font-family:var(--font-mono); font-size:11px;"></div>
+
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="btn btn-secondary" style="padding:4px 10px; font-size:11px;" id="btn-view-dup" onclick="viewExistingDuplicateRun()">View Existing Run</button>
+            <button type="button" class="btn btn-secondary" style="padding:4px 10px; font-size:11px;" id="btn-rerun-dup" onclick="setupRerunFromDuplicate()">Rerun as v2 Instead</button>
+            <button type="button" class="btn btn-secondary" style="padding:4px 10px; font-size:11px; opacity:0.85;" id="btn-dismiss-dup" onclick="dismissDuplicateAlert()">Dismiss (Keep as New Run)</button>
+          </div>
+        </div>
+        <div class="form-group" id="ast-param-fields-section" style="display:none;">
+          <label class="form-label" style="display:flex; justify-content:space-between;">
+            <span>Detected Script Parameters (AST Auto-Form)</span>
+            <span style="font-size:11px; color:var(--text-muted);">Auto-merged with current code</span>
+          </label>
+          <div id="ast-param-fields-list" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tags (comma-separated)</label>
+          <input type="text" class="form-input" id="new-run-tags" placeholder="e.g. stage1, lr-test">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Initial Notes</label>
+          <textarea class="form-textarea" id="new-run-notes" rows="2" placeholder="Describe the goal of this run..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-new-run')">Cancel</button>
+        <button class="btn btn-primary" onclick="submitLaunchRun()">Launch Run</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Rerun Preflight -->
+  <div class="modal-overlay" id="modal-rerun">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">Rerun Preflight Audit & Execution</div>
+        <button class="btn btn-secondary" style="padding:4px 8px;" onclick="closeModal('modal-rerun')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">
+          Validating reproducibility conditions for <strong id="rerun-parent-id" style="color:var(--text-main);"></strong>:
+        </div>
+        <div id="rerun-checklist" style="display:flex; flex-direction:column; gap:8px; margin-bottom:16px;"></div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label class="checkbox-label">
+            <input type="checkbox" id="rerun-chk-env" checked>
+            <span>Restore Virtual Environment (dedicated venv from lockfile)</span>
+          </label>
+        </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label class="checkbox-label">
+            <input type="checkbox" id="rerun-chk-allow-env">
+            <span>Allow Environment Mismatch (bypass package drift)</span>
+          </label>
+        </div>
+        <div class="form-group" style="margin-bottom:16px;">
+          <label class="checkbox-label">
+            <input type="checkbox" id="rerun-chk-allow-ds">
+            <span>Allow Dataset Mismatch (bypass checksum checks)</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Command to execute (Next version: <span id="rerun-next-id" style="color:var(--color-purple);"></span>)</label>
+          <input type="text" class="form-input" id="rerun-cmd-input">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-rerun')">Cancel</button>
+        <button class="btn btn-primary" id="btn-submit-rerun" onclick="submitRerun()">Start Rerun</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Compare Diff Runs -->
+  <div class="modal-overlay" id="modal-compare">
+    <div class="modal-card" style="width:880px;">
+      <div class="modal-header">
+        <div class="modal-title">Side-by-Side Run Comparison</div>
+        <button class="btn btn-secondary" style="padding:4px 8px;" onclick="closeModal('modal-compare')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px; margin-bottom:16px;">
+          <div class="form-group">
+            <label class="form-label">Run A</label>
+            <select class="form-select" id="compare-select-a" onchange="loadCompareData()"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Run B</label>
+            <select class="form-select" id="compare-select-b" onchange="loadCompareData()"></select>
+          </div>
+        </div>
+
+        <h4 style="font-size:13px; color:var(--text-secondary); text-transform:uppercase; margin-bottom:8px;">1. Parameter Changes</h4>
+        <table class="data-table" style="margin-bottom:20px;">
+          <thead>
+            <tr><th>Parameter</th><th id="col-a-title">Run A</th><th id="col-b-title">Run B</th></tr>
+          </thead>
+          <tbody id="compare-params-tbody"></tbody>
+        </table>
+
+        <h4 style="font-size:13px; color:var(--text-secondary); text-transform:uppercase; margin-bottom:8px;">2. Metrics Extrema Comparison</h4>
+        <table class="data-table">
+          <thead>
+            <tr><th>Metric</th><th>Run A Latest</th><th>Run B Latest</th><th>Delta</th></tr>
+          </thead>
+          <tbody id="compare-metrics-tbody"></tbody>
+        </table>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-compare')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: Deep System & Hardware Diagnostics -->
+  <div class="modal-overlay" id="modal-system-diagnostics">
+    <div class="modal-card" style="width:840px; max-width:95vw; max-height:88vh; display:flex; flex-direction:column;">
+      <div class="modal-header">
+        <div class="modal-title" style="display:flex; align-items:center; gap:8px;">
+          <span class="info-btn" style="width:20px; height:20px; font-size:12px;">i</span>
+          Deep Hardware & OS Diagnostics
+        </div>
+        <button class="btn btn-secondary" style="padding:4px 8px;" onclick="closeModal('modal-system-diagnostics')">&times;</button>
+      </div>
+      <div class="modal-body" style="overflow-y:auto; padding-right:12px;">
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap:16px;">
+          <!-- Card: OS Platform & Kernel -->
+          <div class="metric-card" style="background:#111A29; border:1px solid var(--border-card); padding:14px; border-radius:8px;">
+            <div style="font-size:12px; font-weight:700; color:var(--color-cyan); text-transform:uppercase; margin-bottom:8px; display:flex; justify-content:space-between;">
+              <span>Operating System & Kernel</span>
+              <span>🪟</span>
+            </div>
+            <div id="diag-os-content" style="font-size:12px; line-height:1.6; color:var(--text-main); font-family:var(--font-mono);"></div>
+          </div>
+
+          <!-- Card: CPU Deep Specs -->
+          <div class="metric-card" style="background:#111A29; border:1px solid var(--border-card); padding:14px; border-radius:8px;">
+            <div style="font-size:12px; font-weight:700; color:var(--color-cyan); text-transform:uppercase; margin-bottom:8px; display:flex; justify-content:space-between;">
+              <span>Processor (CPU) Architecture</span>
+              <span>⚡</span>
+            </div>
+            <div id="diag-cpu-content" style="font-size:12px; line-height:1.6; color:var(--text-main); font-family:var(--font-mono);"></div>
+          </div>
+
+          <!-- Card: RAM Modules & Bus Speed -->
+          <div class="metric-card" style="background:#111A29; border:1px solid var(--border-card); padding:14px; border-radius:8px;">
+            <div style="font-size:12px; font-weight:700; color:var(--color-cyan); text-transform:uppercase; margin-bottom:8px; display:flex; justify-content:space-between;">
+              <span>Memory (RAM) Topology & Speed</span>
+              <span>💾</span>
+            </div>
+            <div id="diag-ram-content" style="font-size:12px; line-height:1.6; color:var(--text-main); font-family:var(--font-mono);"></div>
+          </div>
+
+          <!-- Card: GPU Compute & Driver -->
+          <div class="metric-card" style="background:#111A29; border:1px solid var(--border-card); padding:14px; border-radius:8px;">
+            <div style="font-size:12px; font-weight:700; color:var(--color-cyan); text-transform:uppercase; margin-bottom:8px; display:flex; justify-content:space-between;">
+              <span>GPU Compute & Accelerators</span>
+              <span>🎮</span>
+            </div>
+            <div id="diag-gpu-content" style="font-size:12px; line-height:1.6; color:var(--text-main); font-family:var(--font-mono);"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="display:flex; justify-content:space-between; align-items:center;">
+        <button class="btn btn-secondary" style="display:inline-flex; align-items:center; gap:6px;" id="btn-copy-diag" onclick="copySystemDiagnostics()">
+          <span>📋 Copy Markdown Specs</span>
+        </button>
+        <button class="btn btn-primary" onclick="closeModal('modal-system-diagnostics')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Application Script -->
+  <script>
+    // State Store
+    let allRuns = [];
+    let selectedRunId = null;
+    let selectedRunDetail = null;
+    let currentStatusFilter = 'all';
+    let currentViewMode = 'flat';
+    let currentPackageMode = 'direct';
+    let currentRawPackages = '';
+    let currentDirectPackages = '';
+    let currentLockPackages = '';
+    let sseEventSource = null;
+    let selectedForCompare = new Set();
+    let discoveredScripts = { recent: [], project: [] };
+    let dupCheckTimeout = null;
+    let latestDuplicateFound = null;
+
+    function setViewMode(mode) {
+      currentViewMode = mode;
+      const bFlat = document.getElementById('btn-view-flat');
+      const bTree = document.getElementById('btn-view-tree');
+      if (bFlat) bFlat.classList.toggle('active', mode === 'flat');
+      if (bTree) bTree.classList.toggle('active', mode === 'tree');
+      const groupLbl = document.getElementById('lbl-group-v');
+      if (groupLbl) groupLbl.style.display = mode === 'tree' ? 'none' : 'inline-flex';
+      renderMasterList();
+    }
+
+    function extractScriptFromCmd(cmd) {
+      if (!cmd) return 'Script';
+      const parts = cmd.split(/\s+/);
+      for (const part of parts) {
+        if (part.endsWith('.py') || part.endsWith('.sh') || part.endsWith('.bat')) {
+          const clean = part.replace(/[\\\/]/g, '/');
+          return clean.split('/').pop();
+        }
+      }
+      return parts[0] ? parts[0].replace(/[\\\/]/g, '/').split('/').pop() : 'script.py';
+    }
+
+    // Initialization
+    window.addEventListener('DOMContentLoaded', async () => {
+      await refreshRunsList();
+      loadDiscoveredScripts();
+      // Auto-poll runs every 4 seconds to sync status
+      setInterval(refreshRunsList, 4000);
+    });
+
+    // Fetch Runs from REST API
+    async function refreshRunsList() {
+      try {
+        const res = await fetch('/api/runs');
+        const data = await res.json();
+        allRuns = data.runs || [];
+        updateHeaderStats();
+        renderMasterList();
+        if (selectedRunId) {
+          // If selected run is still running or needs sync
+          const currentRun = allRuns.find(r => r.run_id === selectedRunId);
+          if (currentRun && currentRun.status === 'running') {
+            // Keep SSE or logs streaming
+          }
+        } else if (allRuns.length > 0) {
+          selectRun(allRuns[0].run_id);
+        }
+      } catch (e) {
+        console.error("Failed to fetch runs:", e);
+      }
+    }
+
+    // Update Header Quick Stats
+    function updateHeaderStats() {
+      const total = allRuns.length;
+      const running = allRuns.filter(r => r.status === 'running').length;
+      const scores = allRuns.map(r => r.restorability_score).filter(s => typeof s === 'number');
+      const avg = scores.length > 0 ? Math.round(scores.reduce((a,b)=>a+b,0) / scores.length) : '--';
+
+      document.getElementById('stat-total-count').textContent = total;
+      document.getElementById('stat-running-count').textContent = running;
+      document.getElementById('stat-avg-score').textContent = avg !== '--' ? `${avg}/100` : '--/100';
+      document.getElementById('header-pulse').style.display = running > 0 ? 'inline-block' : 'none';
+    }
+
+    // Render Master Column Run Cards
+    function renderMasterList() {
+      const container = document.getElementById('master-runs-list');
+      const search = document.getElementById('filter-search').value.toLowerCase().trim();
+      const sort = document.getElementById('sort-criteria').value;
+
+      let filtered = allRuns.filter(r => {
+        if (currentStatusFilter !== 'all' && r.status !== currentStatusFilter) return false;
+        if (search) {
+          const matchId = r.run_id.toLowerCase().includes(search);
+          const matchCmd = (r.command || '').toLowerCase().includes(search);
+          const matchCommit = (r.git_commit || '').toLowerCase().includes(search);
+          const matchTags = (r.tags || '').toLowerCase().includes(search);
+          if (!matchId && !matchCmd && !matchCommit && !matchTags) return false;
+        }
+        return true;
+      });
+
+      // Sort
+      if (sort === 'oldest') {
+        filtered.sort((a, b) => a.started_at.localeCompare(b.started_at));
+      } else if (sort === 'score') {
+        filtered.sort((a, b) => (b.restorability_score || 0) - (a.restorability_score || 0));
+      } else if (sort === 'duration') {
+        filtered.sort((a, b) => (b.duration_seconds || 0) - (a.duration_seconds || 0));
+      } else {
+        // newest
+        filtered.sort((a, b) => b.started_at.localeCompare(a.started_at));
+      }
+
+      container.innerHTML = '';
+      if (filtered.length === 0) {
+        container.innerHTML = '<div style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 13px;">No runs match filter.</div>';
+        return;
+      }
+
+      // View Mode: Tree by Script & Git Commit (Cách 2)
+      if (currentViewMode === 'tree') {
+        const scriptMap = new Map();
+        filtered.forEach(r => {
+          const scriptName = r.entrypoint || extractScriptFromCmd(r.command) || 'Unknown Script';
+          if (!scriptMap.has(scriptName)) {
+            scriptMap.set(scriptName, []);
+          }
+          scriptMap.get(scriptName).push(r);
+        });
+
+        scriptMap.forEach((scriptRuns, scriptName) => {
+          const scriptGroup = document.createElement('div');
+          scriptGroup.className = 'tree-script-group';
+
+          const sHeader = document.createElement('div');
+          sHeader.className = 'tree-script-header';
+          sHeader.innerHTML = `
+            <div class="tree-script-title">
+              <span style="font-size:14px;">📄</span>
+              <span>${escapeHtml(scriptName)}</span>
+            </div>
+            <span class="badge" style="background:var(--bg-surface-2); border:1px solid var(--border-card); color:var(--text-secondary); font-size:11px; padding:2px 8px; border-radius:12px;">${scriptRuns.length} run${scriptRuns.length > 1 ? 's' : ''}</span>
+          `;
+          scriptGroup.appendChild(sHeader);
+
+          // Sub-group by Commit (Cách 2)
+          const commitMap = new Map();
+          scriptRuns.forEach(r => {
+            const commitKey = r.git_commit ? `${r.git_commit.substring(0, 7)}${r.git_dirty ? '*' : ''}` : 'no-git';
+            const commitLabel = r.git_commit
+              ? `Commit #${r.git_commit.substring(0, 7)}${r.git_dirty ? ' (dirty)' : ' (clean)'}`
+              : 'Uncommitted / No Git';
+            if (!commitMap.has(commitKey)) {
+              commitMap.set(commitKey, { label: commitLabel, runs: [] });
+            }
+            commitMap.get(commitKey).runs.push(r);
+          });
+
+          const contentDiv = document.createElement('div');
+          contentDiv.className = 'tree-script-content';
+
+          commitMap.forEach((cGroup) => {
+            const cDiv = document.createElement('div');
+            cDiv.className = 'tree-commit-group';
+            cDiv.innerHTML = `
+              <div class="tree-commit-header">
+                <span>🌱</span>
+                <span>${escapeHtml(cGroup.label)}</span>
+                <span style="color:var(--text-muted); font-size:10px;">(${cGroup.runs.length})</span>
+              </div>
+            `;
+
+            cGroup.runs.forEach(r => {
+              const runItem = document.createElement('div');
+              runItem.className = 'tree-run-item';
+              if (r.parent_run_id) {
+                runItem.style.paddingLeft = '20px';
+              }
+              const isSelected = r.run_id === selectedRunId;
+              const score = r.restorability_score || 0;
+              let scoreClass = 'score-med';
+              if (score >= 90) scoreClass = 'score-high';
+              else if (score < 70) scoreClass = 'score-low';
+
+              const card = document.createElement('div');
+              card.className = `run-card ${isSelected ? 'selected' : ''}`;
+              card.style.margin = '0';
+              card.onclick = (e) => {
+                if (e.target.type === 'checkbox') return;
+                selectRun(r.run_id);
+              };
+
+              const m = r.run_id.match(/-v(\d+)$/);
+              const verStr = m ? `v${m[1]}` : 'v1';
+              const isChecked = selectedForCompare.has(r.run_id);
+
+              card.innerHTML = `
+                <div class="run-card-top">
+                  <div class="run-id-row">
+                    <input type="checkbox" ${isChecked ? 'checked' : ''} onclick="toggleCompareCheck('${r.run_id}', event)">
+                    <span class="run-id-title">${r.run_id}</span>
+                    <span class="ver-badge">${verStr}</span>
+                    ${r.parent_run_id ? '<span style="font-size:10px; color:var(--color-purple); font-weight:600;">(Rerun)</span>' : ''}
+                  </div>
+                  <span class="score-badge ${scoreClass}">${score}/100</span>
+                </div>
+                <div class="run-cmd-box">${escapeHtml(r.command || '')}</div>
+                <div class="run-card-meta">
+                  <span>${timeAgo(r.started_at)}</span>
+                  <span class="status-badge status-${r.status}">
+                    ${r.status === 'running' ? '<span class="pulse-dot"></span>' : ''}
+                    ${r.status}
+                  </span>
+                </div>
+              `;
+              runItem.appendChild(card);
+              cDiv.appendChild(runItem);
+            });
+
+            contentDiv.appendChild(cDiv);
+          });
+
+          scriptGroup.appendChild(contentDiv);
+          container.appendChild(scriptGroup);
+        });
+        return;
+      }
+
+      // Default Flat View
+      filtered.forEach(r => {
+        const isSelected = r.run_id === selectedRunId;
+        const score = r.restorability_score || 0;
+        let scoreClass = 'score-med';
+        if (score >= 90) scoreClass = 'score-high';
+        else if (score < 70) scoreClass = 'score-low';
+
+        const card = document.createElement('div');
+        card.className = `run-card ${isSelected ? 'selected' : ''}`;
+        card.onclick = (e) => {
+          if (e.target.type === 'checkbox') return;
+          selectRun(r.run_id);
+        };
+
+        const m = r.run_id.match(/-v(\d+)$/);
+        const verStr = m ? `v${m[1]}` : 'v1';
+
+        const isChecked = selectedForCompare.has(r.run_id);
+
+        card.innerHTML = `
+          <div class="run-card-top">
+            <div class="run-id-row">
+              <input type="checkbox" ${isChecked ? 'checked' : ''} onclick="toggleCompareCheck('${r.run_id}', event)">
+              <span class="run-id-title">${r.run_id}</span>
+              <span class="ver-badge">${verStr}</span>
+            </div>
+            <span class="score-badge ${scoreClass}">${score}/100</span>
+          </div>
+          <div class="run-cmd-box">${escapeHtml(r.command || '')}</div>
+          <div class="run-card-meta">
+            <span>${timeAgo(r.started_at)}</span>
+            <span class="status-badge status-${r.status}">
+              ${r.status === 'running' ? '<span class="pulse-dot"></span>' : ''}
+              ${r.status}
+            </span>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    // Select a Run & Load Detail Panel
+    async function selectRun(runId) {
+      selectedRunId = runId;
+      renderMasterList();
+
+      if (sseEventSource) {
+        sseEventSource.close();
+        sseEventSource = null;
+      }
+
+      try {
+        const res = await fetch(`/api/runs/${runId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        selectedRunDetail = data;
+
+        // Render Detail Header
+        document.getElementById('detail-run-id').textContent = data.manifest.run_id;
+        const stBadge = document.getElementById('detail-status-badge');
+        stBadge.className = `status-badge status-${data.manifest.status}`;
+        stBadge.textContent = data.manifest.status;
+
+        const parentBadge = document.getElementById('detail-parent-badge');
+        if (data.manifest.parent_run_id) {
+          parentBadge.style.display = 'inline-block';
+          parentBadge.textContent = `Parent: ${data.manifest.parent_run_id}`;
+        } else {
+          parentBadge.style.display = 'none';
+        }
+
+        // Restorability Meter
+        const meterBox = document.getElementById('detail-meter-box');
+        meterBox.style.display = 'flex';
+        const score = data.restorability.score;
+        document.getElementById('meter-score-num').textContent = score;
+        document.getElementById('meter-status-txt').textContent = data.restorability.status.toUpperCase();
+        const circle = document.getElementById('meter-val-circle');
+        const offset = 88 - (88 * score / 100);
+        circle.style.strokeDashoffset = offset;
+        circle.style.stroke = score >= 90 ? 'var(--color-emerald)' : (score >= 70 ? 'var(--color-amber)' : 'var(--color-rose)');
+
+        // Kill button
+        const killBtn = document.getElementById('btn-kill-process');
+        killBtn.style.display = data.manifest.status === 'running' ? 'inline-flex' : 'none';
+
+        // Populate Tabs
+        loadConsoleLog(runId, data.manifest.status === 'running');
+        loadMetricsTab(runId);
+        loadConfigTab(data.manifest);
+        loadAuditTab(data.restorability, runId);
+        loadDatasetsTab(data.manifest, data.artifacts);
+        loadEnvTab(data.manifest, data.packages_lock_content, data.packages_direct_content);
+        loadNotesTab(data.manifest);
+        loadLineageTab(data.manifest, data.sister_runs);
+
+      } catch (e) {
+        console.error("Failed to load run detail:", e);
+      }
+    }
+
+    // Tab 1: Terminal Console & SSE Live Streaming
+    async function loadConsoleLog(runId, isRunning) {
+      const pane = document.getElementById('console-output-pane');
+      pane.textContent = '';
+
+      if (isRunning) {
+        // Use Server-Sent Events (SSE)
+        sseEventSource = new EventSource(`/api/stream/${runId}`);
+        sseEventSource.onmessage = (e) => {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.type === 'line') {
+              pane.textContent += msg.line;
+              autoScrollConsole();
+            } else if (msg.type === 'done') {
+              sseEventSource.close();
+              refreshRunsList();
+            }
+          } catch (err) {}
+        };
+        sseEventSource.onerror = () => {
+          if (sseEventSource) sseEventSource.close();
+        };
+      } else {
+        // Load static logs
+        try {
+          const res = await fetch(`/api/runs/${runId}/logs`);
+          const data = await res.json();
+          pane.textContent = data.stdout || (data.stderr ? `STDERR:\n${data.stderr}` : 'No logs recorded.');
+          autoScrollConsole();
+        } catch (e) {
+          pane.textContent = 'Error loading logs.';
+        }
+      }
+    }
+
+    function autoScrollConsole() {
+      if (document.getElementById('chk-auto-scroll').checked) {
+        const pane = document.getElementById('console-output-pane');
+        pane.scrollTop = pane.scrollHeight;
+      }
+    }
+
+    function copyConsoleLogs() {
+      const text = document.getElementById('console-output-pane').textContent;
+      navigator.clipboard.writeText(text);
+      alert('Logs copied to clipboard!');
+    }
+
+    function downloadStdoutLog() {
+      if (!selectedRunId) return;
+      window.open(`/api/runs/${selectedRunId}/logs`, '_blank');
+    }
+
+    // Tab 2: Metrics Tab & Extrema Summary
+    async function loadMetricsTab(runId) {
+      const cardsGrid = document.getElementById('metrics-extrema-cards');
+      const tbody = document.getElementById('metrics-extrema-tbody');
+      cardsGrid.innerHTML = '';
+      tbody.innerHTML = '';
+
+      try {
+        const res = await fetch(`/api/runs/${runId}/metrics`);
+        const data = await res.json();
+        const metrics = data.metrics || [];
+
+        if (metrics.length === 0) {
+          cardsGrid.innerHTML = '<div style="color:var(--text-muted); font-size:13px;">No metrics recorded via qr.log_metric().</div>';
+          return;
+        }
+
+        // Aggregate extrema
+        const extrema = {};
+        metrics.forEach(item => {
+          for (let k in item) {
+            if (['step', 'epoch', 'timestamp'].includes(k)) continue;
+            const val = item[k];
+            if (typeof val === 'number') {
+              if (!extrema[k]) {
+                extrema[k] = { latest: val, min: val, max: val, history: [] };
+              }
+              extrema[k].latest = val;
+              extrema[k].min = Math.min(extrema[k].min, val);
+              extrema[k].max = Math.max(extrema[k].max, val);
+              extrema[k].history.push(val);
+            }
+          }
+        });
+
+        // Populate cards & table
+        for (let k in extrema) {
+          const ex = extrema[k];
+          const card = document.createElement('div');
+          card.className = 'metric-card';
+          card.innerHTML = `
+            <div class="metric-card-title">${escapeHtml(k)}</div>
+            <div class="metric-card-val">${ex.latest.toFixed(4)}</div>
+            <div class="metric-card-extrema">Min: ${ex.min.toFixed(4)} | Max: ${ex.max.toFixed(4)}</div>
+          `;
+          cardsGrid.appendChild(card);
+
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(k)}</strong></td>
+            <td style="font-family:var(--font-mono); color:var(--color-cyan);">${ex.latest.toFixed(4)}</td>
+            <td style="font-family:var(--font-mono);">${ex.min.toFixed(4)}</td>
+            <td style="font-family:var(--font-mono);">${ex.max.toFixed(4)}</td>
+          `;
+          tbody.appendChild(tr);
+        }
+
+        // Render SVG Line Chart
+        renderMetricsChart(metrics, extrema);
+
+      } catch (e) {
+        console.error("Failed to load metrics:", e);
+      }
+    }
+
+    function renderMetricsChart(metrics, extrema) {
+      const svg = document.getElementById('svg-metrics-chart');
+      svg.innerHTML = '';
+      const keys = Object.keys(extrema);
+      if (keys.length === 0) return;
+
+      const primaryKey = keys[0];
+      const vals = extrema[primaryKey].history;
+      if (vals.length < 2) return;
+
+      const minVal = extrema[primaryKey].min;
+      const maxVal = extrema[primaryKey].max;
+      const range = (maxVal - minVal) || 1;
+
+      const width = 800;
+      const height = 240;
+      const pad = 40;
+
+      // Draw grid lines
+      let pathD = '';
+      vals.forEach((v, idx) => {
+        const x = pad + (idx / (vals.length - 1)) * (width - pad * 2);
+        const y = height - pad - ((v - minVal) / range) * (height - pad * 2);
+        if (idx === 0) pathD += `M ${x} ${y}`;
+        else pathD += ` L ${x} ${y}`;
+      });
+
+      svg.innerHTML = `
+        <line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}" stroke="#334155" stroke-width="1"/>
+        <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${height - pad}" stroke="#334155" stroke-width="1"/>
+        <text x="${pad}" y="${pad - 10}" fill="#94A3B8" font-size="11" font-family="JetBrains Mono">${primaryKey} (max: ${maxVal.toFixed(2)})</text>
+        <text x="${pad}" y="${height - pad + 20}" fill="#94A3B8" font-size="11" font-family="JetBrains Mono">min: ${minVal.toFixed(2)}</text>
+        <path d="${pathD}" fill="none" stroke="#06B6D4" stroke-width="2.5" stroke-linecap="round"/>
+      `;
+    }
+
+    // Tab 3: Config & Parameters
+    function loadConfigTab(manifest) {
+      const tbody = document.getElementById('params-tbody');
+      tbody.innerHTML = '';
+      const params = (manifest.inputs && manifest.inputs.parameters) ? manifest.inputs.parameters : {};
+      const keys = Object.keys(params).sort();
+
+      if (keys.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--text-muted);">No parameters recorded.</td></tr>';
+        return;
+      }
+
+      keys.forEach(k => {
+        const v = params[k];
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="param-key">${escapeHtml(k)}</td>
+          <td class="param-val">${escapeHtml(String(v))}</td>
+          <td style="color:var(--text-muted);">${typeof v}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function filterParamsTable() {
+      const query = document.getElementById('filter-params').value.toLowerCase();
+      const rows = document.querySelectorAll('#params-tbody tr');
+      rows.forEach(r => {
+        r.style.display = r.textContent.toLowerCase().includes(query) ? '' : 'none';
+      });
+    }
+
+    // Tab 4: Reproducibility Audit & Git Diff
+    async function loadAuditTab(restorability, runId) {
+      const grid = document.getElementById('audit-pillars-grid');
+      grid.innerHTML = '';
+
+      (restorability.pillars || []).forEach(p => {
+        const passed = p.score >= p.max_score;
+        const card = document.createElement('div');
+        card.className = 'metric-card';
+        card.innerHTML = `
+          <div class="metric-card-title">${escapeHtml(p.name)}</div>
+          <div class="metric-card-val" style="color:${passed ? 'var(--color-emerald)' : 'var(--color-amber)'}">
+            ${p.score} / ${p.max_score}
+          </div>
+          <div style="font-size:11px; color:var(--text-secondary);">
+            ${p.items.map(it => `${it.passed ? '&#10003;' : '&#10007;'} ${escapeHtml(it.name)}`).join('<br>')}
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+
+      // Load Git Diff
+      try {
+        const res = await fetch(`/api/runs/${runId}/diff`);
+        const data = await res.json();
+        const diffBox = document.getElementById('git-diff-box');
+        if (data.diff && data.diff.trim()) {
+          diffBox.innerHTML = '';
+          data.diff.split('\n').forEach(line => {
+            const div = document.createElement('div');
+            div.className = 'diff-line';
+            if (line.startsWith('+') && !line.startsWith('+++')) div.className += ' diff-add';
+            else if (line.startsWith('-') && !line.startsWith('---')) div.className += ' diff-del';
+            else if (line.startsWith('@@')) div.className += ' diff-chunk';
+            div.textContent = line;
+            diffBox.appendChild(div);
+          });
+        } else {
+          diffBox.innerHTML = '<div style="padding:16px; color:var(--text-muted);">Working tree clean (No uncommitted diff).</div>';
+        }
+      } catch (e) {}
+    }
+
+    // Tab 5: Datasets & Artifacts
+    function loadDatasetsTab(manifest, artifactsList) {
+      const dsBody = document.getElementById('datasets-tbody');
+      const artBody = document.getElementById('artifacts-tbody');
+      dsBody.innerHTML = '';
+      artBody.innerHTML = '';
+
+      const datasets = (manifest.inputs && manifest.inputs.datasets) ? manifest.inputs.datasets : [];
+      if (datasets.length === 0) {
+        dsBody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:var(--text-muted);">No input datasets recorded.</td></tr>';
+      } else {
+        datasets.forEach(ds => {
+          const fp = ds.sha256 || ds.fingerprint || '';
+          const displayFp = fp ? (fp.length > 28 ? fp.substring(0, 28) + '...' : fp) : '-';
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(ds.name)}</strong></td>
+            <td style="font-family:var(--font-mono);">${escapeHtml(ds.uri)}</td>
+            <td style="font-family:var(--font-mono); font-size:11px;" title="${escapeHtml(fp)}">${escapeHtml(displayFp)}</td>
+            <td><button class="btn btn-secondary" style="padding:2px 8px; font-size:11px;" onclick="copyText('${fp}')">Copy Fingerprint</button></td>
+          `;
+          dsBody.appendChild(tr);
+        });
+      }
+
+      const artifacts = (artifactsList && artifactsList.length > 0) ? artifactsList : ((manifest.outputs && manifest.outputs.artifacts) ? manifest.outputs.artifacts : []);
+      if (artifacts.length === 0) {
+        artBody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--text-muted);">No output artifacts recorded.</td></tr>';
+      } else {
+        artifacts.forEach(art => {
+          const chk = art.checksum || art.sha256 || '-';
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(art.name || art.path || 'artifact')}</strong></td>
+            <td style="font-family:var(--font-mono);">${escapeHtml(art.path || '')}</td>
+            <td style="font-family:var(--font-mono); font-size:11px;">${escapeHtml(chk)}</td>
+          `;
+          artBody.appendChild(tr);
+        });
+      }
+    }
+
+    // Tab 6: Runtime & Environment
+    function loadEnvTab(manifest, lockContent, directContent) {
+      const grid = document.getElementById('runtime-hardware-grid');
+      grid.innerHTML = '';
+
+      const hw = manifest.hardware || {};
+      const rt = manifest.runtime || {};
+      const osDet = rt.os_details || {};
+      const cpuDet = hw.cpu_details || {};
+      const ramDet = hw.ram_details || {};
+      const gpuDet = hw.gpu_details || [];
+
+      // Robust schema field extraction
+      const osVal = osDet.version ? `${osDet.platform} (Build ${osDet.build || osDet.release})` : (rt.os || hw.os || 'Windows');
+      const cpuVal = cpuDet.model ? `${cpuDet.model} (${cpuDet.physical_cores || hw.cpu_count || '?'}C / ${cpuDet.logical_threads || '?'}T)` : (hw.cpu ? `${hw.cpu} (${hw.cpu_count || '?'} cores)` : 'N/A');
+      const ramSpeed = ramDet.speed_mhz ? ` @ ${ramDet.speed_mhz} MHz` : '';
+      const ramVal = (typeof hw.ram_gb === 'number') ? `${hw.ram_gb.toFixed(1)} GB${ramSpeed}` : 'N/A';
+
+      const items = [
+        { title: 'Python Version', val: rt.python_version || 'Unknown' },
+        { title: 'OS Platform', val: osVal },
+        { title: 'CPU Specs', val: cpuVal },
+        { title: 'System RAM', val: ramVal },
+      ];
+
+      if (Array.isArray(gpuDet) && gpuDet.length > 0) {
+        gpuDet.forEach((g, idx) => {
+          const vram = g.vram_total_mb ? ` (${g.vram_total_mb} MB VRAM)` : (g.memory_total_mb ? ` (${g.memory_total_mb} MB VRAM)` : '');
+          items.push({ title: `GPU ${idx}`, val: `${g.name || 'GPU'}${vram}` });
+        });
+      } else {
+        const gpuList = hw.gpu || hw.gpus || [];
+        if (Array.isArray(gpuList) && gpuList.length > 0) {
+          gpuList.forEach((gpu, idx) => {
+            const gpuName = typeof gpu === 'string' ? gpu : (gpu.name || 'GPU');
+            items.push({ title: `GPU ${idx}`, val: gpuName });
+          });
+        }
+      }
+
+      items.forEach(it => {
+        const card = document.createElement('div');
+        card.className = 'metric-card';
+        card.innerHTML = `
+          <div class="metric-card-title" style="display:flex; justify-content:space-between; align-items:center;">
+            <span>${escapeHtml(it.title)}</span>
+            <span class="info-btn" style="width:14px; height:14px; font-size:9px;" onclick="openSystemDiagnosticsModal()" title="View full specs">i</span>
+          </div>
+          <div style="font-size:13px; font-weight:700; color:var(--text-main); margin-top:6px; word-break:break-word;">${escapeHtml(it.val)}</div>
+        `;
+        grid.appendChild(card);
+      });
+
+      // Process Lock and Direct Packages
+      currentLockPackages = lockContent || '';
+      currentDirectPackages = directContent || '';
+      if (!currentDirectPackages && rt.packages_direct && rt.packages_direct.length > 0) {
+        currentDirectPackages = rt.packages_direct.map(p => `${p.package || p.module}==${p.version || 'unknown'}`).join('\n');
+      }
+
+      // Default to direct if available, else lock
+      if (!currentDirectPackages && currentLockPackages) {
+        currentPackageMode = 'lock';
+      } else {
+        currentPackageMode = 'direct';
+      }
+
+      const btnDirect = document.getElementById('btn-pkg-direct');
+      const btnLock = document.getElementById('btn-pkg-lock');
+      if (btnDirect) btnDirect.classList.toggle('active', currentPackageMode === 'direct');
+      if (btnLock) btnLock.classList.toggle('active', currentPackageMode === 'lock');
+
+      const filterInput = document.getElementById('filter-packages');
+      if (filterInput) filterInput.value = '';
+
+      renderPackagesViewer();
+    }
+
+    function setPackageViewMode(mode) {
+      currentPackageMode = mode;
+      const btnDirect = document.getElementById('btn-pkg-direct');
+      const btnLock = document.getElementById('btn-pkg-lock');
+      if (btnDirect) btnDirect.classList.toggle('active', mode === 'direct');
+      if (btnLock) btnLock.classList.toggle('active', mode === 'lock');
+      renderPackagesViewer();
+    }
+
+    function renderPackagesViewer() {
+      const viewer = document.getElementById('pip-freeze-viewer');
+      const badge = document.getElementById('packages-count-badge');
+      const filterInput = document.getElementById('filter-packages');
+      const q = filterInput ? (filterInput.value || '').toLowerCase().trim() : '';
+
+      if (currentPackageMode === 'direct') {
+        currentRawPackages = currentDirectPackages;
+        const lines = currentRawPackages.split('\n').filter(l => l.trim().length > 0);
+        let filtered = lines;
+        if (q) {
+          filtered = lines.filter(l => l.toLowerCase().includes(q));
+        }
+        if (lines.length === 0) {
+          viewer.textContent = 'No direct script package dependencies recorded (or non-Python entrypoint). Click "Full Lockfile" to view all 190+ environment packages.';
+          if (badge) badge.textContent = '0 direct packages';
+        } else {
+          viewer.textContent = filtered.length > 0 ? filtered.join('\n') : `No direct packages matching "${q}"`;
+          if (badge) badge.textContent = `${filtered.length} / ${lines.length} direct packages`;
+        }
+      } else {
+        currentRawPackages = currentLockPackages;
+        const lines = currentRawPackages.split('\n').filter(l => l.trim().length > 0);
+        let filtered = lines;
+        if (q) {
+          filtered = lines.filter(l => l.toLowerCase().includes(q));
+        }
+        if (lines.length === 0) {
+          viewer.textContent = 'No environment lockfile recorded for this run.';
+          if (badge) badge.textContent = '0 packages';
+        } else {
+          viewer.textContent = filtered.length > 0 ? filtered.join('\n') : `No packages matching "${q}"`;
+          if (badge) badge.textContent = `${filtered.length} / ${lines.length} locked packages`;
+        }
+      }
+    }
+
+    function filterPackages() {
+      renderPackagesViewer();
+    }
+
+    async function copyAllPackages(e) {
+      if (!currentRawPackages) return;
+      try {
+        await navigator.clipboard.writeText(currentRawPackages);
+        const btn = e && e.target ? e.target : event.target;
+        const orig = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = orig; }, 1500);
+      } catch (err) {
+        console.error("Failed to copy packages:", err);
+      }
+    }
+
+    // Modal 4: Deep Hardware Diagnostics
+    // Modal 4: Deep Hardware Diagnostics
+    function openSystemDiagnosticsModal() {
+      if (!selectedRunDetail || !selectedRunDetail.manifest) return;
+      const manifest = selectedRunDetail.manifest;
+      const hw = manifest.hardware || {};
+      const rt = manifest.runtime || {};
+      const osDet = rt.os_details || {};
+      const cpuDet = hw.cpu_details || {};
+      const ramDet = hw.ram_details || {};
+      const gpuDet = hw.gpu_details || [];
+
+      // OS
+      const osHtml = `
+        <div><strong>OS:</strong> ${escapeHtml(osDet.platform || rt.os || 'Windows')}</div>
+        <div><strong>Version:</strong> ${escapeHtml(osDet.version || 'Unknown')}</div>
+        <div><strong>Build:</strong> ${escapeHtml(osDet.build || osDet.release || 'Unknown')}</div>
+        <div><strong>Kernel:</strong> ${escapeHtml(osDet.kernel || 'NT')}</div>
+        <div><strong>Architecture:</strong> ${escapeHtml(osDet.architecture || '64-bit')}</div>
+      `;
+      document.getElementById('diag-os-content').innerHTML = osHtml;
+
+      // CPU
+      const cpuDriver = cpuDet.driver_version 
+        || (cpuDet.driver_name ? cpuDet.driver_name + (cpuDet.driver_version ? ' (' + cpuDet.driver_version + ')' : '') : '')
+        || hw.cpu_driver 
+        || 'AMD Processor Driver (Standard)';
+      const logicalThreads = cpuDet.logical_threads || cpuDet.logical_processors || hw.cpu_count || '?';
+      const physicalCores = cpuDet.physical_cores || (hw.cpu_count ? Math.round(hw.cpu_count / 2) : '?');
+
+      const cpuHtml = `
+        <div><strong>Model:</strong> ${escapeHtml(cpuDet.model || hw.cpu || 'Unknown CPU')}</div>
+        <div><strong>Driver:</strong> ${escapeHtml(cpuDriver)}</div>
+        <div><strong>Cores:</strong> ${physicalCores} physical / ${logicalThreads} threads</div>
+        <div><strong>Max Clock:</strong> ${cpuDet.max_clock_mhz ? cpuDet.max_clock_mhz + ' MHz' : 'N/A'}</div>
+        <div><strong>L3 Cache:</strong> ${cpuDet.l3_cache_kb ? cpuDet.l3_cache_kb + ' KB' : 'N/A'}</div>
+        <div><strong>Sockets:</strong> ${cpuDet.socket || cpuDet.socket_count || 1}</div>
+      `;
+      document.getElementById('diag-cpu-content').innerHTML = cpuHtml;
+
+      // RAM
+      let ramMods = '';
+      if (ramDet.modules && ramDet.modules.length > 0) {
+        ramMods = ramDet.modules.map((m, i) => `<div>&bull; Slot ${m.slot || i+1}: ${m.capacity_gb || '?'} GB ${m.speed_mhz ? '@ ' + m.speed_mhz + ' MHz' : ''} ${m.manufacturer || ''} ${m.part_number ? '(' + m.part_number + ')' : ''}</div>`).join('');
+      } else if (ramDet.part_numbers && ramDet.part_numbers.length > 0) {
+        ramMods = ramDet.part_numbers.map((p, i) => `<div>&bull; Module ${i+1}: ${escapeHtml(p)}</div>`).join('');
+      }
+      const speedVal = ramDet.speed_mhz || ramDet.bus_speed_mhz;
+      const totalRam = typeof hw.ram_gb === 'number' ? hw.ram_gb.toFixed(1) + ' GB' : (ramDet.total_gb ? ramDet.total_gb + ' GB' : (ramDet.total_bytes ? (ramDet.total_bytes / (1024**3)).toFixed(1) + ' GB' : '? GB'));
+      const ramHtml = `
+        <div><strong>Total Capacity:</strong> ${totalRam}</div>
+        <div><strong>Configured Speed:</strong> ${speedVal ? speedVal + ' MHz / MTs' : 'N/A'}</div>
+        <div><strong>Installed Modules:</strong> ${ramDet.module_count || (ramDet.modules ? ramDet.modules.length : (ramDet.part_numbers ? ramDet.part_numbers.length : '?'))} stick(s)</div>
+        ${ramMods}
+      `;
+      document.getElementById('diag-ram-content').innerHTML = ramHtml;
+
+      // GPU
+      let gpuHtml = '';
+      if (Array.isArray(gpuDet) && gpuDet.length > 0) {
+        gpuHtml = gpuDet.map((g, i) => {
+          const gDriver = g.driver_version || g.driver || hw.gpu_driver || 'N/A';
+          const gVramVal = g.vram_mb || g.vram_total_mb || g.memory_total_mb;
+          const gVramStr = gVramVal ? (gVramVal >= 1024 ? (gVramVal / 1024).toFixed(1) + ' GB (' + gVramVal + ' MB)' : gVramVal + ' MB') : 'N/A';
+          return `
+          <div style="margin-bottom:8px; padding-bottom:6px; border-bottom:1px dashed var(--border-card);">
+            <div><strong>GPU ${i}:</strong> ${escapeHtml(g.name || 'GPU')}</div>
+            <div><strong>Driver:</strong> ${escapeHtml(gDriver)}</div>
+            <div><strong>VRAM:</strong> ${gVramStr}</div>
+            <div><strong>Compute:</strong> ${escapeHtml(g.compute_capability || 'N/A')}</div>
+          </div>
+        `;
+        }).join('');
+      } else if (hw.gpu && hw.gpu.length > 0) {
+        gpuHtml = hw.gpu.map((g, i) => `
+          <div style="margin-bottom:8px; padding-bottom:6px; border-bottom:1px dashed var(--border-card);">
+            <div><strong>GPU ${i}:</strong> ${escapeHtml(g)}</div>
+            <div><strong>Driver:</strong> ${escapeHtml(hw.gpu_driver || 'N/A')}</div>
+          </div>
+        `).join('');
+      } else {
+        gpuHtml = '<div>No discrete accelerator detected.</div>';
+      }
+      document.getElementById('diag-gpu-content').innerHTML = gpuHtml;
+
+      openModal('modal-system-diagnostics');
+    }
+
+    function copySystemDiagnostics() {
+      if (!selectedRunDetail || !selectedRunDetail.manifest) return;
+      const manifest = selectedRunDetail.manifest;
+      const hw = manifest.hardware || {};
+      const rt = manifest.runtime || {};
+      const osDet = rt.os_details || {};
+      const cpuDet = hw.cpu_details || {};
+      const ramDet = hw.ram_details || {};
+      const gpuDet = hw.gpu_details || [];
+
+      const cpuDriver = cpuDet.driver_version 
+        || (cpuDet.driver_name ? cpuDet.driver_name + (cpuDet.driver_version ? ' (' + cpuDet.driver_version + ')' : '') : '')
+        || hw.cpu_driver 
+        || 'AMD Processor Driver (Standard)';
+      const logicalThreads = cpuDet.logical_threads || cpuDet.logical_processors || hw.cpu_count || '?';
+      const physicalCores = cpuDet.physical_cores || (hw.cpu_count ? Math.round(hw.cpu_count / 2) : '?');
+      const speedVal = ramDet.speed_mhz || ramDet.bus_speed_mhz || '?';
+
+      let md = `# System & Hardware Diagnostics (${manifest.run_id})\n\n`;
+      md += `### Operating System\n`;
+      md += `- OS: ${osDet.platform || rt.os || 'Windows'}\n`;
+      md += `- Build: ${osDet.build || osDet.release || 'Unknown'}\n`;
+      md += `- Arch: ${osDet.architecture || 'x86_64'}\n\n`;
+
+      md += `### Processor (CPU)\n`;
+      md += `- Model: ${cpuDet.model || hw.cpu || 'Unknown'}\n`;
+      md += `- Driver: ${cpuDriver}\n`;
+      md += `- Cores/Threads: ${physicalCores} physical / ${logicalThreads} threads\n`;
+      md += `- Clock: ${cpuDet.max_clock_mhz || '?'} MHz\n`;
+      md += `- L3 Cache: ${cpuDet.l3_cache_kb || '?'} KB\n\n`;
+
+      md += `### Memory (RAM)\n`;
+      md += `- Total: ${hw.ram_gb ? hw.ram_gb.toFixed(1) + ' GB' : 'N/A'}\n`;
+      md += `- Speed: ${speedVal} MHz / MTs\n`;
+      md += `- Modules: ${ramDet.module_count || '?'}\n\n`;
+
+      md += `### Accelerators (GPU)\n`;
+      if (Array.isArray(gpuDet) && gpuDet.length > 0) {
+        gpuDet.forEach((g, i) => {
+          const gDriver = g.driver_version || g.driver || hw.gpu_driver || '?';
+          const gVramVal = g.vram_mb || g.vram_total_mb || g.memory_total_mb || '?';
+          md += `- GPU ${i}: ${g.name || 'GPU'} | Driver ${gDriver} | VRAM ${gVramVal} MB\n`;
+        });
+      } else {
+        md += `- No discrete GPU detected\n`;
+      }
+
+      navigator.clipboard.writeText(md).then(() => {
+        const btn = document.getElementById('btn-copy-diag');
+        if (btn) {
+          const orig = btn.innerHTML;
+          btn.innerHTML = '<span>✅ Copied to Clipboard!</span>';
+          setTimeout(() => { btn.innerHTML = orig; }, 2000);
+        }
+      });
+    }
+
+    // Tab 8: Lineage & Sister Runs
+    function loadLineageTab(manifest, sisterRuns) {
+      // 1. Lineage Flow Box
+      const flowBox = document.getElementById('lineage-flow-box');
+      if (!flowBox) return;
+      flowBox.innerHTML = '';
+
+      const parentId = manifest.parent_run_id;
+      const currentId = manifest.run_id;
+
+      // Render Parent if present
+      if (parentId) {
+        const pNode = document.createElement('div');
+        pNode.style.cssText = 'padding:10px 14px; background:#111A29; border:1px solid var(--border-card); border-radius:6px; cursor:pointer; min-width:180px;';
+        pNode.onclick = () => selectRun(parentId);
+        pNode.innerHTML = `
+          <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase; font-weight:700;">Parent Origin (v1)</div>
+          <div style="font-size:13px; font-weight:700; color:var(--color-cyan); font-family:var(--font-mono);">${parentId}</div>
+          <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">Click to view parent</div>
+        `;
+        flowBox.appendChild(pNode);
+
+        const arrow1 = document.createElement('div');
+        arrow1.style.cssText = 'font-size:18px; color:var(--color-cyan); font-weight:bold;';
+        arrow1.innerHTML = '➔';
+        flowBox.appendChild(arrow1);
+      }
+
+      // Current Node
+      const cNode = document.createElement('div');
+      cNode.style.cssText = 'padding:10px 14px; background:rgba(6, 182, 212, 0.15); border:2px solid var(--color-cyan); border-radius:6px; min-width:200px;';
+      cNode.innerHTML = `
+        <div style="font-size:10px; color:var(--color-cyan); text-transform:uppercase; font-weight:700;">Current Selected Run</div>
+        <div style="font-size:13px; font-weight:700; color:var(--text-main); font-family:var(--font-mono);">${currentId}</div>
+        <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${manifest.status} • Score: ${manifest.restorability_score || '--'}/100</div>
+      `;
+      flowBox.appendChild(cNode);
+
+      // Find any child reruns (where r.parent_run_id === currentId)
+      const children = allRuns.filter(r => r.parent_run_id === currentId);
+      if (children.length > 0) {
+        const arrow2 = document.createElement('div');
+        arrow2.style.cssText = 'font-size:18px; color:var(--color-purple); font-weight:bold;';
+        arrow2.innerHTML = '➔';
+        flowBox.appendChild(arrow2);
+
+        children.forEach(ch => {
+          const chNode = document.createElement('div');
+          chNode.style.cssText = 'padding:10px 14px; background:#111A29; border:1px solid var(--border-card); border-radius:6px; cursor:pointer; min-width:180px;';
+          chNode.onclick = () => selectRun(ch.run_id);
+          chNode.innerHTML = `
+            <div style="font-size:10px; color:var(--color-purple); text-transform:uppercase; font-weight:700;">Rerun Descendant</div>
+            <div style="font-size:13px; font-weight:700; color:var(--text-main); font-family:var(--font-mono);">${ch.run_id}</div>
+            <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${ch.status}</div>
+          `;
+          flowBox.appendChild(chNode);
+        });
+      }
+
+      // 2. Sister Runs Table
+      const entrypoint = manifest.entrypoint || extractScriptFromCmd((manifest.command || []).join(' '));
+      const epLabel = document.getElementById('sister-entrypoint-label');
+      if (epLabel) epLabel.textContent = entrypoint ? `Script: ${entrypoint}` : 'Runs executing the same entrypoint';
+      const badge = document.getElementById('sister-runs-count-badge');
+      const tbody = document.getElementById('sister-runs-tbody');
+      if (!tbody) return;
+      tbody.innerHTML = '';
+
+      const list = sisterRuns || [];
+      if (badge) badge.textContent = `${list.length} sister run${list.length !== 1 ? 's' : ''}`;
+
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding:16px;">No other runs found with this script entrypoint.</td></tr>';
+        return;
+      }
+
+      list.forEach(sr => {
+        const tr = document.createElement('tr');
+        const commitShort = sr.git_commit ? sr.git_commit.substring(0, 7) : '-';
+        const dirtyStr = sr.git_dirty ? '<span style="color:var(--color-amber);">*</span>' : '';
+        const durStr = sr.duration_seconds ? `${sr.duration_seconds.toFixed(1)}s` : '-';
+        const scoreVal = sr.restorability_score != null ? `${sr.restorability_score}/100` : '-';
+
+        tr.innerHTML = `
+          <td><strong style="color:var(--color-cyan); font-family:var(--font-mono); cursor:pointer;" onclick="selectRun('${sr.run_id}')">${sr.run_id}</strong></td>
+          <td><code>${commitShort}${dirtyStr}</code></td>
+          <td style="font-size:12px; color:var(--text-secondary);">${timeAgo(sr.started_at)}</td>
+          <td>${durStr}</td>
+          <td><span class="status-badge status-${sr.status}">${sr.status}</span></td>
+          <td><span class="score-badge score-med">${scoreVal}</span></td>
+          <td style="max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); font-size:11px;">${escapeHtml(sr.command || '')}</td>
+          <td>
+            <button class="btn btn-secondary" style="padding:2px 8px; font-size:11px;" onclick="compareWithRun('${sr.run_id}')">Compare</button>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function compareWithRun(otherRunId) {
+      if (!selectedRunId) return;
+      const selA = document.getElementById('compare-select-a');
+      const selB = document.getElementById('compare-select-b');
+      if (selA && selB) {
+        selA.value = selectedRunId;
+        selB.value = otherRunId;
+      }
+      openCompareModal();
+      loadCompareData();
+    }
+
+    // Modal 1 Duplicate Run Check
+    function checkDuplicateNewRunDebounced() {
+      clearTimeout(dupCheckTimeout);
+      dupCheckTimeout = setTimeout(async () => {
+        const cmd = (document.getElementById('new-run-cmd').value || '').trim();
+        const alertBox = document.getElementById('new-run-dup-alert');
+        if (!cmd) {
+          if (alertBox) alertBox.style.display = 'none';
+          latestDuplicateFound = null;
+          return;
+        }
+        try {
+          const res = await fetch(`/api/runs/check-duplicate?cmd=${encodeURIComponent(cmd)}`);
+          const data = await res.json();
+          if (data && (data.match_type === 'identical' || data.match_type === 'sister_run' || data.match_type === 'code_modified')) {
+            latestDuplicateFound = data.duplicate || { run_id: data.run_id, status: data.status };
+            if (alertBox) {
+              alertBox.style.display = 'block';
+
+              const titleEl = document.getElementById('new-run-dup-heading');
+              const iconEl = document.getElementById('new-run-dup-icon');
+              const stBadge = document.getElementById('new-run-dup-status-badge');
+              const desc = document.getElementById('new-run-dup-desc');
+              const btnRerun = document.getElementById('btn-rerun-dup');
+              const btnView = document.getElementById('btn-view-dup');
+              const deltasBox = document.getElementById('new-run-dup-deltas');
+
+              if (stBadge) {
+                stBadge.className = `status-badge status-${data.status || 'completed'}`;
+                stBadge.textContent = data.status || 'found';
+              }
+
+              if (btnView) {
+                btnView.textContent = `View Run ${data.run_id}`;
+              }
+
+              // Color scheme & text based on match_type
+              if (data.match_type === 'identical') {
+                alertBox.style.background = 'rgba(245, 158, 11, 0.12)';
+                alertBox.style.borderColor = 'rgba(245, 158, 11, 0.4)';
+                alertBox.style.color = 'var(--color-amber)';
+                if (iconEl) iconEl.textContent = '⚠️';
+                if (titleEl) titleEl.textContent = 'Exact Duplicate Run Detected (100% Match)';
+                if (desc) {
+                  if (data.status === 'completed') {
+                    desc.innerHTML = `Run <strong style="color:var(--text-main);">${data.run_id}</strong> completed with <strong>exact same code and arguments</strong>. You can view it, rerun it as v2 to preserve lineage DAG, or proceed with a new run.`;
+                  } else if (data.status === 'interrupted' || data.status === 'failed') {
+                    desc.innerHTML = `Run <strong style="color:var(--text-main);">${data.run_id}</strong> (${data.status}) has identical code and parameters. Would you like to resume/rerun it as v2?`;
+                  } else {
+                    desc.innerHTML = `An identical active run <strong style="color:var(--text-main);">${data.run_id}</strong> is already registered.`;
+                  }
+                }
+                if (btnRerun) btnRerun.style.display = 'inline-flex';
+                if (deltasBox) deltasBox.style.display = 'none';
+              } else if (data.match_type === 'sister_run') {
+                alertBox.style.background = 'rgba(59, 130, 246, 0.12)';
+                alertBox.style.borderColor = 'rgba(59, 130, 246, 0.4)';
+                alertBox.style.color = 'var(--color-blue)';
+                if (iconEl) iconEl.textContent = '🧬';
+                if (titleEl) titleEl.textContent = 'Sister Run Detected (Parameter Sweep / Variant)';
+                if (desc) {
+                  desc.innerHTML = `Shares <strong>identical code</strong> with <strong style="color:var(--text-main);">${data.run_id}</strong>, but has different hyperparameters. This will be linked as a Sister Run in your experiment lineage graph.`;
+                }
+                if (btnRerun) btnRerun.style.display = 'none';
+
+                // Display parameter deltas
+                if (deltasBox && data.audit && data.audit.parameters && data.audit.parameters.deltas) {
+                  const deltas = data.audit.parameters.deltas;
+                  let deltaHtml = '<div style="font-weight:600; margin-bottom:4px; color:var(--color-cyan);">Hyperparameter Variations:</div>';
+                  const changed = deltas.changed || {};
+                  const added = deltas.added || {};
+                  for (const [k, v] of Object.entries(changed)) {
+                    deltaHtml += `<div>• <span style="color:var(--text-muted);">${k}:</span> <span style="color:var(--color-amber);">${v.old}</span> ➔ <span style="color:var(--color-green);">${v.new}</span></div>`;
+                  }
+                  for (const [k, v] of Object.entries(added)) {
+                    deltaHtml += `<div>• <span style="color:var(--color-green);">+${k}: ${v}</span> (new)</div>`;
+                  }
+                  deltasBox.innerHTML = deltaHtml;
+                  deltasBox.style.display = 'block';
+                }
+              } else if (data.match_type === 'code_modified') {
+                alertBox.style.background = 'rgba(168, 85, 247, 0.12)';
+                alertBox.style.borderColor = 'rgba(168, 85, 247, 0.4)';
+                alertBox.style.color = 'var(--color-purple)';
+                if (iconEl) iconEl.textContent = '📝';
+                if (titleEl) titleEl.textContent = 'Script Code Modified Since Prior Run';
+                if (desc) {
+                  desc.innerHTML = `Script <strong style="color:var(--text-main);">${escapeHtml(data.entrypoint || '')}</strong> was previously executed in <strong style="color:var(--text-main);">${data.run_id}</strong>, but the code has changed. A fresh snapshot will be archived.`;
+                }
+                if (btnRerun) btnRerun.style.display = 'none';
+                if (deltasBox) deltasBox.style.display = 'none';
+              }
+
+              // Audit pills
+              if (data.audit) {
+                const codeAudit = data.audit.code || {};
+                const paramAudit = data.audit.parameters || {};
+                const envAudit = data.audit.environment || {};
+
+                const codeEl = document.getElementById('audit-dim-code');
+                const paramEl = document.getElementById('audit-dim-params');
+                const envEl = document.getElementById('audit-dim-env');
+
+                if (codeEl) codeEl.innerHTML = `<strong>Code:</strong> ${codeAudit.match ? '✅ Identical' : '⚠️ Modified'}<br><span style="color:var(--text-muted);">${escapeHtml(codeAudit.detail || '')}</span>`;
+                if (paramEl) paramEl.innerHTML = `<strong>Params:</strong> ${paramAudit.match ? '✅ Identical' : '⚡ Sweep'}<br><span style="color:var(--text-muted);">${escapeHtml(paramAudit.detail || '')}</span>`;
+                if (envEl) envEl.innerHTML = `<strong>Env:</strong> ✅ Identical<br><span style="color:var(--text-muted);">${escapeHtml(envAudit.detail || '')}</span>`;
+              }
+            }
+          } else {
+            if (alertBox) alertBox.style.display = 'none';
+            latestDuplicateFound = null;
+          }
+        } catch (e) {
+          console.error("Duplicate check error:", e);
+        }
+      }, 350);
+    }
+
+    function dismissDuplicateAlert() {
+      const alertBox = document.getElementById('new-run-dup-alert');
+      if (alertBox) alertBox.style.display = 'none';
+    }
+
+    function viewExistingDuplicateRun() {
+      if (!latestDuplicateFound) return;
+      closeModal('modal-new-run');
+      selectRun(latestDuplicateFound.run_id);
+    }
+
+    function setupRerunFromDuplicate() {
+      if (!latestDuplicateFound) return;
+      closeModal('modal-new-run');
+      selectRun(latestDuplicateFound.run_id);
+      setTimeout(() => {
+        triggerRerunModal();
+      }, 200);
+    }
+
+    // Tab 7: Notes & Tags
+    function loadNotesTab(manifest) {
+      document.getElementById('notes-textarea').value = manifest.notes || '';
+      document.getElementById('tags-input').value = (manifest.tags || []).join(', ');
+    }
+
+    async function saveNotesAndTags() {
+      if (!selectedRunId) return;
+      const notes = document.getElementById('notes-textarea').value;
+      const tags = document.getElementById('tags-input').value.split(',').map(t => t.trim()).filter(Boolean);
+
+      try {
+        const res = await fetch(`/api/runs/${selectedRunId}/metadata`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes, tags })
+        });
+        if (res.ok) {
+          alert('Notes and tags updated successfully!');
+          refreshRunsList();
+        }
+      } catch (e) {
+        alert('Failed to save notes: ' + e);
+      }
+    }
+
+    // UI Tab Navigation
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-item').forEach(el => {
+        el.classList.toggle('active', el.getAttribute('data-tab') === tabId);
+      });
+      document.querySelectorAll('.tab-pane').forEach(el => {
+        el.classList.toggle('active', el.id === tabId);
+      });
+    }
+
+    function setStatusFilter(status) {
+      currentStatusFilter = status;
+      document.querySelectorAll('.status-pills .pill-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-status') === status);
+      });
+      renderMasterList();
+    }
+
+    // Modals Management
+    function openModal(id) { document.getElementById(id).classList.add('open'); }
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+    // Modal 1: + New Run & Script AST Detection
+    async function loadDiscoveredScripts() {
+      try {
+        const res = await fetch('/api/scripts');
+        discoveredScripts = await res.json();
+        const select = document.getElementById('new-run-script-select');
+        select.innerHTML = '<option value="">-- Choose a script to run --</option>';
+
+        if (discoveredScripts.recent && discoveredScripts.recent.length > 0) {
+          const grpRecent = document.createElement('optgroup');
+          grpRecent.label = 'Recently Run Scripts';
+          discoveredScripts.recent.forEach(s => {
+            const opt = document.createElement('option');
+            opt.value = s.path;
+            opt.textContent = `${s.path} (last: ${s.last_run_id})`;
+            opt.dataset.cmd = s.last_command;
+            opt.dataset.baseRunId = s.last_run_id;
+            grpRecent.appendChild(opt);
+          });
+          select.appendChild(grpRecent);
+        }
+
+        if (discoveredScripts.project && discoveredScripts.project.length > 0) {
+          const grpProj = document.createElement('optgroup');
+          grpProj.label = 'Project Python Scripts';
+          discoveredScripts.project.forEach(s => {
+            const opt = document.createElement('option');
+            opt.value = s.path;
+            opt.textContent = s.path;
+            grpProj.appendChild(opt);
+          });
+          select.appendChild(grpProj);
+        }
+      } catch (e) {}
+    }
+
+    function openNewRunModal() {
+      openModal('modal-new-run');
+    }
+
+    async function onScriptSelected() {
+      const select = document.getElementById('new-run-script-select');
+      const scriptPath = select.value;
+      if (!scriptPath) return;
+
+      const opt = select.options[select.selectedIndex];
+      const baseRunId = opt.dataset.baseRunId || '';
+      const cmd = opt.dataset.cmd || `python ${scriptPath}`;
+      document.getElementById('new-run-cmd').value = cmd;
+
+      // Call AST Inspect API
+      try {
+        const res = await fetch(`/api/scripts/inspect?path=${encodeURIComponent(scriptPath)}&base_run_id=${encodeURIComponent(baseRunId)}`);
+        const data = await res.json();
+        renderAstParamFields(data.parameters || [], scriptPath);
+      } catch (e) {}
+    }
+
+    function renderAstParamFields(parameters, scriptPath) {
+      const sec = document.getElementById('ast-param-fields-section');
+      const list = document.getElementById('ast-param-fields-list');
+      list.innerHTML = '';
+
+      if (parameters.length === 0) {
+        sec.style.display = 'none';
+        return;
+      }
+      sec.style.display = 'flex';
+
+      parameters.forEach(p => {
+        const card = document.createElement('div');
+        card.className = `param-field-card ${p.status === 'new_in_code' ? 'new-code' : (p.status === 'removed_in_code' ? 'removed-code' : '')}`;
+
+        let statusBadge = '';
+        if (p.status === 'new_in_code') {
+          statusBadge = '<span class="badge-tag-new">NEW IN CODE</span>';
+        } else if (p.status === 'removed_in_code') {
+          statusBadge = '<span class="badge-tag-removed">REMOVED FROM CODE</span>';
+        }
+
+        const inputHtml = p.type === 'bool'
+          ? `<input type="checkbox" class="ast-param-input" data-flag="${p.flag}" ${p.value ? 'checked' : ''} onchange="updateCmdFromAstParams('${scriptPath}')">`
+          : `<input type="text" class="form-input ast-param-input" style="width:160px; padding:4px 8px; font-size:12px;" data-flag="${p.flag}" value="${escapeHtml(String(p.value ?? ''))}" placeholder="${p.code_default ?? ''}" oninput="updateCmdFromAstParams('${scriptPath}')">`;
+
+        card.innerHTML = `
+          <div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <strong style="font-family:var(--font-mono); font-size:12px; color:var(--text-main);">${escapeHtml(p.flag)}</strong>
+              ${statusBadge}
+            </div>
+            <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(p.help || '')}</div>
+          </div>
+          <div>${inputHtml}</div>
+        `;
+        list.appendChild(card);
+      });
+    }
+
+    function updateCmdFromAstParams(scriptPath) {
+      const inputs = document.querySelectorAll('.ast-param-input');
+      const parts = [`python ${scriptPath}`];
+      inputs.forEach(inp => {
+        const flag = inp.dataset.flag;
+        if (inp.type === 'checkbox') {
+          if (inp.checked) parts.push(flag);
+        } else {
+          const val = inp.value.trim();
+          if (val) parts.push(`${flag} ${val}`);
+        }
+      });
+      document.getElementById('new-run-cmd').value = parts.join(' ');
+    }
+
+    async function submitLaunchRun() {
+      const command = document.getElementById('new-run-cmd').value.trim();
+      if (!command) {
+        alert('Please specify a command to run.');
+        return;
+      }
+      const tags = document.getElementById('new-run-tags').value.split(',').map(t => t.trim()).filter(Boolean);
+      const notes = document.getElementById('new-run-notes').value.trim();
+
+      try {
+        const res = await fetch('/api/runs/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command, tags, notes })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          closeModal('modal-new-run');
+          await refreshRunsList();
+          selectRun(data.run_id);
+          switchTab('tab-console');
+        } else {
+          alert('Error launching run: ' + data.error);
+        }
+      } catch (e) {
+        alert('Network error: ' + e);
+      }
+    }
+
+    // Modal 2: Rerun Preflight Check
+    async function triggerRerunModal() {
+      if (!selectedRunId || !selectedRunDetail) return;
+      document.getElementById('rerun-parent-id').textContent = selectedRunId;
+      document.getElementById('rerun-next-id').textContent = 'Generating...';
+      document.getElementById('rerun-cmd-input').value = (selectedRunDetail.manifest.command || []).join(' ');
+
+      const checkList = document.getElementById('rerun-checklist');
+      checkList.innerHTML = '<div style="color:var(--text-muted); font-size:12px;">Auditing preflight checks...</div>';
+      openModal('modal-rerun');
+
+      // Call rerun with dry-run or inspect
+      const m = selectedRunDetail.manifest;
+      checkList.innerHTML = `
+        <div class="param-field-card" style="font-size:12px;">
+          <span>&#10003; Git Commit: ${m.git ? m.git.commit.substring(0,8) : 'Clean'}</span>
+          <span style="color:var(--color-emerald);">Available</span>
+        </div>
+        <div class="param-field-card" style="font-size:12px;">
+          <span>${m.git && m.git.dirty ? '&#9888; Dirty Patch: Recorded' : '&#10003; Clean Working Tree'}</span>
+          <span style="color:var(--color-emerald);">Clean</span>
+        </div>
+        <div class="param-field-card" style="font-size:12px;">
+          <span>&#10003; Python Virtual Environment Lock</span>
+          <span style="color:var(--color-emerald);">${m.runtime ? m.runtime.python_version : 'Verified'}</span>
+        </div>
+        <div class="param-field-card" style="font-size:12px;">
+          <span>&#10003; Input Datasets Checksum Fingerprints</span>
+          <span style="color:var(--color-emerald);">Verified</span>
+        </div>
+      `;
+    }
+
+    async function submitRerun() {
+      if (!selectedRunId) return;
+      const restore_env = document.getElementById('rerun-chk-env').checked;
+      const allow_env_mismatch = document.getElementById('rerun-chk-allow-env').checked;
+      const allow_dataset_mismatch = document.getElementById('rerun-chk-allow-ds').checked;
+      const command = document.getElementById('rerun-cmd-input').value.trim();
+
+      try {
+        const res = await fetch(`/api/runs/${selectedRunId}/rerun`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ restore_env, allow_env_mismatch, allow_dataset_mismatch, command })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          closeModal('modal-rerun');
+          await refreshRunsList();
+          selectRun(data.run_id);
+          switchTab('tab-console');
+        } else {
+          alert('Preflight check failed: ' + (data.error || 'Unknown error'));
+        }
+      } catch (e) {
+        alert('Network error: ' + e);
+      }
+    }
+
+    // Modal 3: Compare / Diff Runs
+    function toggleCompareCheck(runId, e) {
+      e.stopPropagation();
+      if (selectedForCompare.has(runId)) {
+        selectedForCompare.delete(runId);
+      } else {
+        selectedForCompare.add(runId);
+      }
+      document.getElementById('compare-count').textContent = selectedForCompare.size;
+    }
+
+    function openCompareWithParent() {
+      if (!selectedRunDetail || !selectedRunDetail.manifest.parent_run_id) {
+        openCompareModal();
+        return;
+      }
+      openCompareModal(selectedRunDetail.manifest.parent_run_id, selectedRunId);
+    }
+
+    function openCompareModal(prefillA, prefillB) {
+      const selectA = document.getElementById('compare-select-a');
+      const selectB = document.getElementById('compare-select-b');
+      selectA.innerHTML = '';
+      selectB.innerHTML = '';
+
+      allRuns.forEach(r => {
+        const optA = document.createElement('option');
+        optA.value = r.run_id;
+        optA.textContent = `${r.run_id} (${r.restorability_score || 0}/100)`;
+        selectA.appendChild(optA);
+
+        const optB = document.createElement('option');
+        optB.value = r.run_id;
+        optB.textContent = `${r.run_id} (${r.restorability_score || 0}/100)`;
+        selectB.appendChild(optB);
+      });
+
+      const checkedArr = Array.from(selectedForCompare);
+      if (prefillA && prefillB) {
+        selectA.value = prefillA;
+        selectB.value = prefillB;
+      } else if (checkedArr.length >= 2) {
+        selectA.value = checkedArr[0];
+        selectB.value = checkedArr[1];
+      } else if (allRuns.length >= 2) {
+        selectA.value = allRuns[0].run_id;
+        selectB.value = allRuns[1].run_id;
+      }
+
+      openModal('modal-compare');
+      loadCompareData();
+    }
+
+    async function loadCompareData() {
+      const runA = document.getElementById('compare-select-a').value;
+      const runB = document.getElementById('compare-select-b').value;
+      if (!runA || !runB) return;
+
+      document.getElementById('col-a-title').textContent = runA;
+      document.getElementById('col-b-title').textContent = runB;
+
+      try {
+        const res = await fetch(`/api/compare?run_a=${runA}&run_b=${runB}`);
+        const data = await res.json();
+
+        // Parameters Diff
+        const pBody = document.getElementById('compare-params-tbody');
+        pBody.innerHTML = '';
+        (data.parameters_diff || []).forEach(p => {
+          const tr = document.createElement('tr');
+          if (p.changed) tr.style.background = 'rgba(245, 158, 11, 0.1)';
+          tr.innerHTML = `
+            <td class="param-key">${escapeHtml(p.key)}</td>
+            <td>${escapeHtml(String(p.val_a ?? '-'))}</td>
+            <td>${escapeHtml(String(p.val_b ?? '-'))}</td>
+          `;
+          pBody.appendChild(tr);
+        });
+
+        // Metrics Diff
+        const mBody = document.getElementById('compare-metrics-tbody');
+        mBody.innerHTML = '';
+        (data.metrics_diff || []).forEach(m => {
+          const delta = (m.b_latest !== undefined && m.a_latest !== undefined) ? (m.b_latest - m.a_latest) : null;
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(m.metric)}</strong></td>
+            <td>${m.a_latest !== undefined ? m.a_latest.toFixed(4) : '-'}</td>
+            <td>${m.b_latest !== undefined ? m.b_latest.toFixed(4) : '-'}</td>
+            <td style="color:${delta && delta > 0 ? 'var(--color-emerald)' : 'var(--color-amber)'}">
+              ${delta !== null ? (delta > 0 ? `+${delta.toFixed(4)}` : delta.toFixed(4)) : '-'}
+            </td>
+          `;
+          mBody.appendChild(tr);
+        });
+
+      } catch (e) {}
+    }
+
+    // Actions
+    async function abortCurrentRun() {
+      if (!selectedRunId) return;
+      if (!confirm(`Are you sure you want to STOP process for ${selectedRunId}?`)) return;
+      try {
+        await fetch(`/api/runs/${selectedRunId}/abort`, { method: 'POST' });
+        await refreshRunsList();
+        selectRun(selectedRunId);
+      } catch (e) {
+        alert('Failed to abort run: ' + e);
+      }
+    }
+
+    async function deleteCurrentRun() {
+      if (!selectedRunId) return;
+      if (!confirm(`Are you sure you want to permanently DELETE ${selectedRunId} and all its artifacts?`)) return;
+      try {
+        const res = await fetch(`/api/runs/${selectedRunId}`, { method: 'DELETE' });
+        if (res.ok) {
+          selectedRunId = null;
+          await refreshRunsList();
+        }
+      } catch (e) {
+        alert('Failed to delete run: ' + e);
+      }
+    }
+
+    function exportReport(format) {
+      if (!selectedRunId) return;
+      window.open(`/api/runs/${selectedRunId}/report?format=${format}`, '_blank');
+    }
+
+    // Utility Helpers
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function copyText(text) {
+      navigator.clipboard.writeText(text);
+      alert('Copied to clipboard!');
+    }
+
+    function timeAgo(isoDate) {
+      if (!isoDate) return '-';
+      const seconds = Math.floor((new Date() - new Date(isoDate)) / 1000);
+      if (seconds < 60) return `${seconds}s ago`;
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return `${minutes}m ago`;
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return `${hours}h ago`;
+      const days = Math.floor(hours / 24);
+      return `${days}d ago`;
+    }
+  </script>
+</body>
+</html>

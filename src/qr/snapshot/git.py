@@ -182,6 +182,7 @@ def capture_git_snapshot(repo_root: Path, run_dir: Path) -> Optional[GitSnapshot
                 # If repo has no commits yet, git diff HEAD fails
                 _, diff_content = _run_git(["diff", "--binary"], cwd=repo_root)
 
+            run_dir.mkdir(parents=True, exist_ok=True)
             diff_path = run_dir / "git.diff"
             diff_path.write_text(diff_content, encoding="utf-8")
             diff_file_rel = "git.diff"

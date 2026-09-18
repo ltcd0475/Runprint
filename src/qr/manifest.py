@@ -33,6 +33,10 @@ class RuntimeSnapshot(BaseModel):
     python_executable: str = Field(description="Path to python binary")
     packages_lock: Optional[str] = Field(default=None, description="Relative path to pip/uv lock file")
     env_vars: Dict[str, str] = Field(default_factory=dict, description="Captured non-secret environment variables")
+    pid: Optional[int] = Field(default=None, description="Process ID of the executing process")
+    os_details: Optional[Dict[str, Any]] = Field(default=None, description="Detailed OS platform, build number, and kernel specs")
+    packages_direct: List[Dict[str, Any]] = Field(default_factory=list, description="Direct core dependencies imported by script")
+    packages_direct_file: Optional[str] = Field(default=None, description="Relative path to direct packages list")
 
 
 class HardwareSnapshot(BaseModel):
@@ -42,7 +46,11 @@ class HardwareSnapshot(BaseModel):
     ram_gb: Optional[float] = Field(default=None, description="Total system RAM in gigabytes")
     gpu: List[str] = Field(default_factory=list, description="List of GPU device names")
     gpu_driver: Optional[str] = Field(default=None, description="NVIDIA/accelerator driver version")
+    cpu_driver: Optional[str] = Field(default=None, description="Processor driver version / device name")
     cuda: Optional[str] = Field(default=None, description="CUDA runtime version")
+    cpu_details: Optional[Dict[str, Any]] = Field(default=None, description="Detailed CPU architecture, cores, threads, clock, cache")
+    ram_details: Optional[Dict[str, Any]] = Field(default=None, description="Detailed RAM bus speed, DDR type, modules")
+    gpu_details: List[Dict[str, Any]] = Field(default_factory=list, description="Detailed GPU VRAM, compute capability, driver model")
 
 
 class DatasetInput(BaseModel):
@@ -84,6 +92,8 @@ class RunManifest(BaseModel):
     schema_version: str = Field(default="0.1", description="QR manifest schema version")
     run_id: str = Field(description="Unique Run identifier (e.g. QR-20260914-A7F2)")
     parent_run_id: Optional[str] = Field(default=None, description="Parent run ID if this is a rerun")
+    entrypoint: Optional[str] = Field(default=None, description="Normalized script path or entrypoint executed")
+    execution_fingerprint: Optional[str] = Field(default=None, description="Deterministic fingerprint of code, params, and datasets")
     tags: List[str] = Field(default_factory=list, description="Tags associated with this run")
     command: List[str] = Field(description="Executed command and arguments")
     cwd: str = Field(description="Working directory where run was initiated")
@@ -92,6 +102,8 @@ class RunManifest(BaseModel):
     runtime: RuntimeSnapshot
     hardware: HardwareSnapshot
     inputs: RunInputs = Field(default_factory=RunInputs)
+    notes: Optional[str] = Field(default=None, description="User research notes or annotations")
+    pid: Optional[int] = Field(default=None, description="Process ID of the run")
     status: str = Field(default="created", description="created | running | completed | failed | interrupted")
     exit_code: Optional[int] = Field(default=None)
     duration_seconds: Optional[float] = Field(default=None)
