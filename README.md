@@ -13,6 +13,37 @@ Runprint (`qr`) is a lightweight, framework-agnostic execution wrapper and repro
 
 All manifests, code diffs, logs, metrics, and environment locks are preserved in a clean `.qr/` directory inside your project. **Zero cloud accounts, zero telemetry, zero external database servers.**
 
+```text
+                       qr run -- <command>
+                               │
+                               ▼
+                   ┌───────────────────────┐
+                   │     Runprint (qr)     │
+                   └───────────┬───────────┘
+                               │
+            ┌──────────────────┼──────────────────┐
+            ▼                  ▼                  ▼
+     Git State & Diff     Dependencies        Hardware & OS
+       (uncommitted)      (AST + Lock)        (CPU, GPU, RAM)
+            │                  │                  │
+            └──────────────────┼──────────────────┘
+                               ▼
+                      .qr/runs/<run_id>/
+                               │
+          ┌────────────────────┼────────────────────┐
+          ▼                    ▼                    ▼
+     manifest.json       metrics.jsonl        stdout / stderr
+     config.json         artifacts.json       git.diff patch
+                               │
+                               ▼
+                    Local SQLite & Lineage
+                               │
+            ┌──────────────────┼──────────────────┐
+            ▼                  ▼                  ▼
+          qr ui             qr diff            qr rerun
+      (Live Web Hub)    (Side-by-Side)   (--restore-env / worktree)
+```
+
 ---
 
 ## 📑 Table of Contents
@@ -41,7 +72,7 @@ All manifests, code diffs, logs, metrics, and environment locks are preserved in
   - [`qr env` — Package Drift & Cache Management](#7-qr-env--package-drift--cache-management)
   - [`qr doctor` — Integrity Diagnostics & Auto-Repair](#8-qr-doctor--integrity-diagnostics--auto-repair)
 - [Core Architectural Concepts](#-core-architectural-concepts)
-  - [Multi-Dimensional Execution Fingerprint](#1-multi-dimensional-execution-fingerprint)
+  - [Multi-Dimensional Execution Fingerprint & Provenance Audit](#1-multi-dimensional-execution-fingerprint--provenance-audit)
   - [Experiment Lineage DAG & Sister Runs](#2-experiment-lineage-dag--sister-runs)
   - [AST Core Dependencies vs. Full Lockfile](#3-ast-core-dependencies-vs-full-lockfile)
   - [Deep Hardware & OS Diagnostics](#4-deep-hardware--os-diagnostics)
@@ -56,11 +87,11 @@ All manifests, code diffs, logs, metrics, and environment locks are preserved in
 - **Zero-Instrumentation Wrapper**: Wrap any command (`qr run -- python train.py`, Bash scripts, C++ binaries) without modifying a single line of training code.
 - **100% Local-First & Self-Contained**: Stored directly in `.qr/` within your workspace. No third-party cloud, no SaaS subscriptions, no data exfiltration.
 - **Complete Git & Untracked File Snapshotting**: Preserves exact Git commit SHA, branch name, uncommitted working tree diffs (`git.diff`), and new untracked source files without touching your Git index.
-- **Multi-Dimensional Provenance Audit**: Computes deterministic SHA-256 execution fingerprints across **Code**, **Parameters**, **Datasets**, and **Runtime Environment**. Automatically detects **Identical Runs** (with linear versioning `v2`), **Sister Runs** (parameter sweeps with delta diffs), and **Code Drift**.
-- **AST Core Dependency Isolator**: Analyzes script imports via Python's Abstract Syntax Tree, filters out standard library packages, and isolates direct application dependencies (`direct-packages.txt`) while preserving the full environment freeze (`pip-freeze.txt`) for 100% byte-for-byte reproducibility.
+- **Multi-Dimensional Provenance Audit**: Computes deterministic SHA-256 execution fingerprints and audits across **Code**, **Parameters**, **Datasets**, and **Runtime Environment**. Automatically detects **Identical Runs** (with linear versioning `v2`), **Sister Runs** (parameter sweeps with delta diffs), and **Code Drift**.
+- **AST Core Dependency Isolator**: Analyzes script imports via Python's Abstract Syntax Tree, filters out standard library packages, and isolates direct application dependencies (`direct-packages.txt`) while preserving the full environment freeze (`pip-freeze.txt`) for high-fidelity environment reconstruction.
 - **Deep Hardware & OS Diagnostics**: Captures CPU driver version, physical cores & logical threads, max clock, L3 cache, RAM bus speed (MHz/MTs), per-slot RAM module topology, GPU compute capabilities, GPU driver, and dedicated VRAM.
 - **Interactive Web UI Hub (`qr ui`)**: Zero-dependency local server with real-time log streaming via Server-Sent Events (SSE), Tree View by Script & Commit DAG, interactive parameter auto-forms, and side-by-side run comparisons.
-- **1-Click Exact Reproduction (`qr rerun --reproduce`)**: Recreates past experiments in an isolated temporary Git worktree with an isolated reconstructed virtual environment.
+- **1-Click Automated Reproduction (`qr rerun --reproduce`)**: Recreates past experiments in an isolated temporary Git worktree with an isolated reconstructed virtual environment.
 - **0–100 Restorability Scoring**: Granular 3-pillar audit scoring (Source Code 35 pts, Environment 35 pts, Data & Inputs 30 pts) with actionable checklists in `qr show`.
 
 ---
@@ -93,7 +124,7 @@ pip install -e ".[dev]"
 ```bash
 qr init
 ```
-*Creates `.qr/`, `project.json`, and local SQLite cache.*
+*Run `qr init` once per repository to create the `.qr/` workspace, `project.json`, and local SQLite index. (Note: `qr run` will also auto-initialize the workspace if omitted, but running `qr init` explicitly prepares the repository).*
 
 ### 2. Run your First Experiment
 ```bash
@@ -289,7 +320,9 @@ qr.artifact("reports/confusion_matrix.png", kind="plot")
 
 ### 6. In-Code Activation for IDEs (`qr.init()`, `qr.activate()`, `qr.finish()`)
 
-When running experiments directly via your IDE's **Run / Debug** buttons (VS Code, PyCharm, Jupyter) without opening a terminal, **place `qr.init()` (or `qr.activate()`) at the very start of your training script**:
+When running experiments directly via your IDE's **Run / Debug** buttons (VS Code, PyCharm, Jupyter) without opening a terminal, **place `qr.init()` at the very start of your training script**:
+
+> **API Note**: Use `qr.init()` for standard explicit run initialization at the start of your training script. `qr.activate()` is an equivalent alias provided for IDE workflow familiarity; `qr.init()` is the recommended primary spelling.
 
 ```python
 import qr
@@ -528,20 +561,28 @@ qr doctor --fix
 
 ## 🔬 Core Architectural Concepts
 
-### 1. Multi-Dimensional Execution Fingerprint
+### 1. Multi-Dimensional Execution Fingerprint & Provenance Audit
 
-Runprint computes a deterministic SHA-256 hash across four essential dimensions:
+To balance fast deduplication with granular change detection, Runprint separates **Execution Fingerprinting** from **Multi-Dimensional Provenance Auditing**:
+
+#### Controllable Execution Fingerprint
+Computed across primary controllable execution inputs:
 $$\text{Fingerprint} = \text{SHA256}(\text{Command} \parallel \text{Git Commit} \parallel \text{Git Dirty} \parallel \text{Parameters} \parallel \text{Datasets})$$
 
-- **Identical Run (100% Match)**: Same code, same hyperparameters, same data. Warns in UI and CLI; allows re-running as `v2` or viewing existing results.
-- **Sister Run (Parameter Sweep)**: Same code and commit, but hyperparameters changed (e.g. `lr: 0.001 ➔ 0.01`). Runprint recognizes it as a sibling in the lineage DAG.
-- **Code Drift**: Same script entrypoint, but the code has changed since the last execution. Runprint alerts and archives a fresh code snapshot.
+#### Multi-Dimensional Provenance Audit
+During run initialization (`qr run` or Web UI `+ New Run`), Runprint audits four distinct dimensions (**Code**, **Parameters**, **Datasets**, and **Runtime Environment**), categorizing the execution into:
+
+- **Identical Run (100% Match)**: Identical execution fingerprint and matching environment. Warns in UI and CLI; provides 1-click options to view existing results or re-run as a new version `v2`.
+- **Sister Run (Parameter Sweep)**: *A sister run shares the exact same code entrypoint and Git commit, but differs in hyperparameters or input configurations (e.g. learning rate or batch size sweeps).* Runprint computes exact parameter deltas (`changed`, `added`, `removed`) and links the run as a sibling in the lineage DAG.
+- **Code Drift**: Same script entrypoint, but the code has changed since the last execution. Runprint archives a fresh code snapshot and uncommitted diff.
+- **Environment Drift**: Same code and parameters, but executed on a different package lockfile or Python version.
 
 ### 2. Experiment Lineage DAG & Sister Runs
 
 Experiments are organized as a Directed Acyclic Graph (DAG):
-- **Linear Versions**: Re-running a run creates `v2`, `v3`, etc. linked to its parent.
-- **Tree View**: Groups runs by `Script Entrypoint` ➔ `Git Commit` ➔ `Run Versions`.
+- **Linear Versions**: Re-running an experiment creates `v2`, `v3`, etc. linked directly to its parent run.
+- **Tree View by Script & Commit**: Groups runs hierarchically: `Script Entrypoint` ➔ `Git Commit` ➔ `Sister Runs & Versions`.
+- **Sister Runs**: Distinct trials sharing the same base code that can be compared side-by-side with 1 click.
 
 ### 3. AST Core Dependencies vs. Full Lockfile
 
@@ -567,6 +608,8 @@ Captures bare-metal hardware configuration using zero-dependency platform querie
 - `90 - 100`: **HIGHLY_RESTORABLE** (Green)
 - `70 - 89`: **PARTIALLY_RESTORABLE** (Yellow)
 - `< 70`: **LOW_RESTORABILITY** (Red)
+
+> **Audit Heuristic Note**: The Restorability Score (0 – 100) is a **metadata completeness heuristic** (evaluating how thoroughly code, environment, and dataset provenance were captured), not a mathematical guarantee or probability of successful execution.
 
 ---
 
