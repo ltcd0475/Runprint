@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.9] - 2026-09-19 (Beta Release)
+
+### Added
+- **Dedicated Full-Page Launch Studio & Live Cockpit**:
+  - Replaced legacy pop-up modal with a full-page Two-Pane studio architecture (44% preflight & AST configuration, 56% live execution cockpit).
+  - Real-time progress bar (0% to 100%) with dynamic regex parser supporting `tqdm` iterations, ETA estimation, and speed calculation (`it/s`).
+  - Dual Server-Sent Events (SSE) stream (`/api/stream/<run_id>`) dual-streaming raw terminal stdout lines and live `metrics.jsonl` data points.
+  - Three real-time responsive SVG sparklines: `Loss`, `Accuracy`, and `Rate / Step`.
+  - Dark JetBrains Mono live terminal output stream with text search filter, auto-scroll toggle, copy to clipboard, and log download.
+  - Emergency process abort (`Stop Process`) via `ProcessSupervisor` with SIGTERM/Taskkill handling.
+  - Synthesized Web Audio API completion chimes and desktop Web Notifications.
+- **Craft-Floor Design & Anti-Slop Enforcement**:
+  - Fully compliant with `design-taste-frontend` and `impeccable` craft-floor principles.
+  - Banned all unicode emoji icon stand-ins (`🚀`, `🛑`, `📋`, `⚡`, `💾`, `🎮`, `🌳`, `🔒`, `⚠️`, `💡`, `🔄`).
+  - Authored crisp 1.5–2px stroke SVGs for play actions, process termination, hardware metrics, tree views, package views, and lineage links.
+  - Standardized technical status tokens: `MATCH`, `DELTA`, `MODIFIED`.
+
+---
+
 ## [0.1.8] - 2026-09-19 (Beta Release)
 
 ### Added

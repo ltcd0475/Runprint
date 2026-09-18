@@ -538,7 +538,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                                     "code": {
                                         "match": False,
                                         "label": "Code Modified",
-                                        "detail": f"Script has changed since {cand['run_id']} ({cand_commit[:7] if cand_commit else 'prior'} ➔ {commit_sha[:7] if commit_sha else 'working tree'})",
+                                        "detail": f"Script has changed since {cand['run_id']} ({cand_commit[:7] if cand_commit else 'prior'} -> {commit_sha[:7] if commit_sha else 'working tree'})",
                                     },
                                     "parameters": {
                                         "match": params_identical,
@@ -877,8 +877,9 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
 
-            # Tail file
+            # Tail stdout file and metrics file
             cursor = 0
+            metrics_cursor = 0
             # Wait up to 3 seconds for log file to appear
             for _ in range(30):
                 if storage.stdout_path.exists():
@@ -888,6 +889,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             try:
                 idle_counter = 0
                 while True:
+                    has_activity = False
                     if storage.stdout_path.exists():
                         try:
                             with open(storage.stdout_path, "r", encoding="utf-8", errors="replace") as f:
@@ -900,16 +902,70 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                                         msg = json.dumps({"type": "line", "line": line})
                                         self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
                                     self.wfile.flush()
-                                    idle_counter = 0
+                                    has_activity = True
                         except Exception:
                             pass
+
+                    if storage.metrics_path.exists():
+                        try:
+                            with open(storage.metrics_path, "r", encoding="utf-8", errors="replace") as fm:
+                                fm.seek(metrics_cursor)
+                                m_chunk = fm.read()
+                                if m_chunk:
+                                    metrics_cursor = fm.tell()
+                                    for m_line in m_chunk.splitlines():
+                                        if m_line.strip():
+                                            try:
+                                                m_obj = json.loads(m_line)
+                                                msg = json.dumps({"type": "metric", "data": m_obj})
+                                                self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                                            except Exception:
+                                                pass
+                                    self.wfile.flush()
+                                    has_activity = True
+                        except Exception:
+                            pass
+
+                    if has_activity:
+                        idle_counter = 0
 
                     # Check if run has ended
                     if storage.manifest_path.exists():
                         try:
                             mf = storage.load_manifest()
                             if mf.status != "running":
-                                # Send final flush
+                                # Final flush of stdout
+                                if storage.stdout_path.exists():
+                                    try:
+                                        with open(storage.stdout_path, "r", encoding="utf-8", errors="replace") as f:
+                                            f.seek(cursor)
+                                            chunk = f.read()
+                                            if chunk:
+                                                for line in chunk.splitlines(True):
+                                                    msg = json.dumps({"type": "line", "line": line})
+                                                    self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                                                self.wfile.flush()
+                                    except Exception:
+                                        pass
+                                # Final flush of metrics
+                                if storage.metrics_path.exists():
+                                    try:
+                                        with open(storage.metrics_path, "r", encoding="utf-8", errors="replace") as fm:
+                                            fm.seek(metrics_cursor)
+                                            m_chunk = fm.read()
+                                            if m_chunk:
+                                                for m_line in m_chunk.splitlines():
+                                                    if m_line.strip():
+                                                        try:
+                                                            m_obj = json.loads(m_line)
+                                                            msg = json.dumps({"type": "metric", "data": m_obj})
+                                                            self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                                                        except Exception:
+                                                            pass
+                                                self.wfile.flush()
+                                    except Exception:
+                                        pass
+
                                 done_msg = json.dumps({"type": "done", "status": mf.status, "exit_code": mf.exit_code})
                                 self.wfile.write(f"data: {done_msg}\n\n".encode("utf-8"))
                                 self.wfile.flush()
