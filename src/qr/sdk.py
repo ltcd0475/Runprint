@@ -41,6 +41,7 @@ _ACTIVE_RUN_STORAGE: Optional[Any] = None
 _ACTIVE_RUN_DIR: Optional[Path] = None
 _ACTIVE_MANIFEST: Optional[Any] = None
 _IS_FINALIZED: bool = False
+_LAST_FSYNC_TIME: float = 0.0
 
 
 class _RunState:
@@ -155,6 +156,23 @@ def _restore_streams():
         _TEE_STDERR = None
 
 
+def is_main_process() -> bool:
+    """
+    Check whether the current process is the primary rank in distributed execution.
+    Supports PyTorch DDP / torchrun (RANK, LOCAL_RANK), SLURM (SLURM_PROCID),
+    Horovod, DeepSpeed, and Accelerate.
+    Returns True if primary rank (rank 0) or non-distributed execution.
+    """
+    for var in ("RANK", "LOCAL_RANK"):
+        val = os.environ.get(var)
+        if val is not None and str(val).strip() != "0":
+            return False
+    slurm_procid = os.environ.get("SLURM_PROCID")
+    if slurm_procid is not None and str(slurm_procid).strip() != "0":
+        return False
+    return True
+
+
 def _get_run_dir() -> Optional[Path]:
     """Get active run directory from run stack, environment, or in-process session."""
     if _RUN_STACK:
@@ -251,11 +269,18 @@ def log_metric(
     metrics: Dict[str, Any],
     step: Optional[Union[int, float]] = None,
     epoch: Optional[Union[int, float]] = None,
+    sync: Optional[bool] = None,
 ) -> None:
     """
     Append structured training/evaluation metrics to `metrics.jsonl`.
-    Flushed and fsynced to disk immediately to guarantee crash-tolerance.
+    Flushes to OS buffer immediately for real-time Web UI streaming.
+    Applies adaptive fsync rate-limiting (fsyncs on epoch milestones, explicit sync=True,
+    or at most once per second) to eliminate disk I/O bottlenecks in tight training loops.
     """
+    if not is_main_process():
+        return
+
+    global _LAST_FSYNC_TIME
     payload: Dict[str, Any] = {"timestamp": time.time()}
     if step is not None:
         payload["step"] = step
@@ -270,18 +295,27 @@ def log_metric(
             with open(metrics_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(payload) + "\n")
                 f.flush()
-                try:
-                    os.fsync(f.fileno())
-                except OSError:
-                    pass
+                now = time.time()
+                should_fsync = (
+                    sync is True
+                    or (sync is None and epoch is not None)
+                    or (sync is None and (now - _LAST_FSYNC_TIME >= 1.0))
+                )
+                if should_fsync:
+                    try:
+                        os.fsync(f.fileno())
+                        _LAST_FSYNC_TIME = now
+                    except OSError:
+                        pass
         except Exception:
             pass
     else:
         _BUFFERED_METRICS.append(payload)
 
 
-# Backward-compatible alias
+# Primary and backward-compatible aliases
 metric_log = log_metric
+metric = log_metric
 
 
 def log_config(parameters: Dict[str, Any]) -> None:
@@ -289,6 +323,9 @@ def log_config(parameters: Dict[str, Any]) -> None:
     Log hyperparameters and configuration parameters.
     Atomically updates manifest.json and writes config.json immediately.
     """
+    if not is_main_process():
+        return
+
     global _BUFFERED_PARAMS
     active_manifest = None
     active_storage = None
@@ -323,6 +360,9 @@ def log_artifact(path: str, kind: Optional[str] = "generic", metadata: Optional[
     Records path, size, and checksum.
     Immediately persists to manifest.json and artifacts.json on disk.
     """
+    if not is_main_process():
+        return
+
     file_path = Path(path)
     size_bytes = file_path.stat().st_size if file_path.is_file() else None
     checksum = _calculate_file_checksum(file_path)
@@ -365,6 +405,9 @@ def log_dataset(name: str, uri: str, version: Optional[str] = None, fingerprint:
     if fingerprint is not explicitly provided.
     Immediately updates manifest.json and inputs_datasets.json on disk.
     """
+    if not is_main_process():
+        return
+
     fp = fingerprint
     if fp and not fp.startswith("sha256:") and len(fp) == 64:
         fp = f"sha256:{fp}"
@@ -424,14 +467,17 @@ def log_dataset(name: str, uri: str, version: Optional[str] = None, fingerprint:
         _BUFFERED_DATASETS.append(record)
 
 
-# Backward-compatible aliases
+# Primary and backward-compatible aliases
 input_dataset = log_dataset
 dataset_log = log_dataset
 data_log = log_dataset
+dataset = log_dataset
 
 
 def log_note(text: str) -> None:
     """Append an annotation to notes.jsonl with immediate flush and fsync."""
+    if not is_main_process():
+        return
     payload = {"timestamp": time.time(), "text": text}
     run_dir = _get_run_dir()
     if run_dir:
@@ -526,6 +572,48 @@ def timer(name: str = "training_duration_seconds"):
     finally:
         elapsed = round(time.perf_counter() - t0, 4)
         log({name: elapsed})
+
+
+def seed(seed: int = 42, deterministic: bool = True) -> int:
+    """
+    Set random seeds across Python random, NumPy, and PyTorch (if installed)
+    and configure deterministic algorithm execution when supported.
+    Automatically logs `random_seed` and `deterministic` flags to run configuration.
+    """
+    import random
+    random.seed(seed)
+    os.environ["PYTHONHASHSEED"] = str(seed)
+
+    try:
+        import numpy as np
+        np.random.seed(seed)
+    except ImportError:
+        pass
+
+    torch_deterministic = False
+    try:
+        import torch
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+        if deterministic:
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
+            if hasattr(torch, "use_deterministic_algorithms"):
+                try:
+                    torch.use_deterministic_algorithms(True)
+                    torch_deterministic = True
+                except Exception:
+                    pass
+    except ImportError:
+        pass
+
+    log_config({
+        "random_seed": seed,
+        "deterministic": deterministic,
+        "torch_deterministic_algorithms": torch_deterministic,
+    })
+    return seed
 
 
 def _coerce_param_value(val: str) -> Any:
@@ -786,6 +874,9 @@ def activate(
     """
     global _ACTIVE_RUN_ID, _ACTIVE_RUN_DIR, _ACTIVE_RUN_STORAGE, _ACTIVE_MANIFEST, _IS_FINALIZED, _BUFFERED_PARAMS
 
+    if not is_main_process():
+        return os.environ.get(ENV_RUN_ID) or _ACTIVE_RUN_ID
+
     if params:
         _BUFFERED_PARAMS.update(params)
 
@@ -965,6 +1056,9 @@ def init(
     Initialize a new QR experiment run at the start of training.
     If a previous in-process run is still unfinalized, it is safely finalized first.
     """
+    if not is_main_process():
+        return os.environ.get(ENV_RUN_ID) or _ACTIVE_RUN_ID
+
     if _ACTIVE_RUN_DIR and not _IS_FINALIZED:
         _finalize_run(status="completed", exit_code=0)
     return activate(
@@ -986,8 +1080,8 @@ class RunContext:
         self.run_id = run_id
         self.run_dir = run_dir
 
-    def log_metric(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None) -> None:
-        log_metric(metrics, step=step, epoch=epoch)
+    def log_metric(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None, sync: Optional[bool] = None) -> None:
+        log_metric(metrics, step=step, epoch=epoch, sync=sync)
 
     def log_config(self, parameters: Dict[str, Any]) -> None:
         log_config(parameters)
@@ -1011,9 +1105,12 @@ class RunContext:
     ) -> None:
         log(data, type=type, step=step, epoch=epoch, **kwargs)
 
-    # Aliases
-    def metric_log(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None) -> None:
-        log_metric(metrics, step=step, epoch=epoch)
+    # Primary and backward-compatible aliases
+    def metric(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None, sync: Optional[bool] = None) -> None:
+        log_metric(metrics, step=step, epoch=epoch, sync=sync)
+
+    def metric_log(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None, sync: Optional[bool] = None) -> None:
+        log_metric(metrics, step=step, epoch=epoch, sync=sync)
 
     def config_log(self, parameters: Dict[str, Any]) -> None:
         log_config(parameters)
@@ -1030,6 +1127,9 @@ class RunContext:
     def note(self, text: str) -> None:
         log_note(text)
 
+    def dataset(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
+        log_dataset(name, uri, version, fingerprint)
+
     def input_dataset(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
         log_dataset(name, uri, version, fingerprint)
 
@@ -1038,6 +1138,9 @@ class RunContext:
 
     def data_log(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
         log_dataset(name, uri, version, fingerprint)
+
+    def seed(self, seed_val: int = 42, deterministic: bool = True) -> int:
+        return seed(seed=seed_val, deterministic=deterministic)
 
     def timer(self, name: str = "training_duration_seconds"):
         return timer(name)

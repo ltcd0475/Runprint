@@ -56,11 +56,13 @@ All manifests, code diffs, logs, metrics, and environment locks are preserved in
   - [Three Execution Paradigms](#three-execution-paradigms)
   - [1. Universal & Semantic Logging (`qr.log`, `qr.log_*`)](#1-universal--semantic-logging-qrlog-qrlog_)
   - [2. Hyperparameter Tracking (`qr.log_config`, `qr.params`)](#2-hyperparameter-tracking-qrlog_config-qrparams)
-  - [3. Streaming Metrics & Block Timing (`qr.log_metric`, `qr.timer`)](#3-streaming-metrics--block-timing-qrlog_metric-qrtimer)
-  - [4. Dataset Declarations & Checksumming (`qr.log_dataset`)](#4-dataset-declarations--checksumming-qrlog_dataset)
+  - [3. Streaming Metrics & Block Timing (`qr.metric`, `qr.log_metric`, `qr.timer`)](#3-streaming-metrics--block-timing-qrmetric-qrlog_metric-qrtimer)
+  - [4. Dataset Declarations & Checksumming (`qr.dataset`, `qr.log_dataset`)](#4-dataset-declarations--checksumming-qrdataset-qrlog_dataset)
   - [5. Artifact Registration (`qr.log_artifact`)](#5-artifact-registration-qrlog_artifact)
-  - [6. In-Code Activation for IDEs (`qr.activate()`, `qr.init()`, `qr.finish()`)](#6-in-code-activation-for-ides-qractivate-qrinit-qrfinish)
+  - [6. In-Code Activation for IDEs (`qr.init()`, `qr.activate()`, `qr.finish()`)](#6-in-code-activation-for-ides-qrinit-qractivate-qrfinish)
   - [7. Hyperparameter Sweeps & GridSearch (`with qr.run()`)](#7-hyperparameter-sweeps--gridsearch-with-qrrun)
+  - [8. Reproducibility & Determinism Helper (`qr.seed`)](#8-reproducibility--determinism-helper-qrseed)
+  - [9. Distributed Training & Multi-GPU (`qr.is_main_process`, PyTorch DDP)](#9-distributed-training--multi-gpu-qris_main_process-pytorch-ddp)
   - [Complete SDK Method & Alias Cheatsheet](#complete-sdk-method--alias-cheatsheet)
 - [Exhaustive CLI Command Guide](#-exhaustive-cli-command-guide)
   - [`qr run` — Execute & Snapshot](#1-qr-run--execute--snapshot)
@@ -78,6 +80,9 @@ All manifests, code diffs, logs, metrics, and environment locks are preserved in
   - [Deep Hardware & OS Diagnostics](#4-deep-hardware--os-diagnostics)
   - [Restorability Scoring Rubric (0 – 100)](#5-restorability-scoring-rubric-0--100)
 - [Storage Layout & Manifest Schema](#-storage-layout--manifest-schema)
+- [Quality Assurance & Security](#-quality-assurance--security)
+  - [Test Suite Audit (TESTING.md)](TESTING.md)
+  - [Air-Gapped Security Policy (SECURITY.md)](SECURITY.md)
 - [License](#-license)
 
 ---
@@ -248,9 +253,9 @@ qr.params({"dropout": 0.2, "seed": 42})
 
 ---
 
-### 3. Streaming Metrics & Block Timing (`qr.log_metric`, `qr.timer`)
+### 3. Streaming Metrics & Block Timing (`qr.metric`, `qr.log_metric`, `qr.timer`)
 
-Appends metric records to `metrics.jsonl` with immediate disk flushing and `fsync`:
+Appends numerical metric records to `metrics.jsonl` with real-time Web UI streaming and **adaptive fsync rate-limiting** (eliminates NVMe write stalls during fast batch training loops):
 
 ```python
 import qr
@@ -261,39 +266,34 @@ for epoch in range(1, 11):
         train_loss = train_one_epoch()
         val_loss, val_acc = evaluate()
 
-    # Log metrics with step/epoch tracking
-    qr.log_metric(
+    # Log metrics with step/epoch tracking (via qr.metric or qr.log_metric)
+    qr.metric(
         {"train_loss": train_loss, "val_loss": val_loss, "val_accuracy": val_acc},
         epoch=epoch,
         step=epoch * 100,
     )
 ```
 
+> **Performance Note**: `qr.metric()` immediately flushes data to the OS stream for live Web UI rendering, while intelligently rate-limiting physical disk `os.fsync()` calls (executed on epoch milestones, explicit `sync=True`, or maximum once per second).
+
 ---
 
-### 4. Dataset Declarations & Checksumming (`qr.log_dataset`)
+### 4. Dataset Declarations & Checksumming (`qr.dataset`, `qr.log_dataset`)
 
 Declares dataset references. For local files or directories, `qr` automatically calculates a streaming SHA-256 fingerprint:
 
 ```python
 import qr
 
-# Auto-calculates SHA-256 hash across file or directory contents
-qr.log_dataset(
-    name="cifar10_train",
-    uri="data/cifar10/train",
-    version="1.0",
-)
+# Primary shorthand alias:
+qr.dataset("processed_features", "data/features.parquet")
 
-# Or declare with explicit checksum
-qr.log_dataset(
+# Or declare with explicit checksum:
+qr.dataset(
     name="imagenet_val",
     uri="s3://my-bucket/imagenet/val.tar",
     fingerprint="sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 )
-
-# Shorthand alias:
-qr.input_dataset("processed_features", "data/features.parquet")
 ```
 
 ---
@@ -395,16 +395,52 @@ with qr.run(tag="rf_gridsearch", params={"total_trials": len(param_grid)}) as se
 
 ---
 
+### 8. Reproducibility & Determinism Helper (`qr.seed`)
+
+Achieve maximum deterministic execution across random number generators and GPU hardware kernels:
+
+```python
+import qr
+
+# Sets seeds for Python random, NumPy, and PyTorch (including CUDA)
+# Automatically configures torch.backends.cudnn.deterministic = True
+# and persists seed metadata to manifest.json and config.json
+qr.seed(42, deterministic=True)
+```
+
+---
+
+### 9. Distributed Training & Multi-GPU (`qr.is_main_process`, PyTorch DDP)
+
+Runprint natively supports distributed training (PyTorch `torchrun` / DDP, SLURM, Horovod, DeepSpeed, Accelerate):
+
+```python
+import qr
+
+def main():
+    # Only Rank 0 creates the run directory and writes logs.
+    # Non-zero worker ranks act as transparent no-ops without file collisions!
+    qr.init(tag="ddp_training")
+
+    # Inspect rank explicitly if needed:
+    if qr.is_main_process():
+        print("Running on primary GPU rank 0")
+```
+
+---
+
 ### Complete SDK Method & Alias Cheatsheet
 
 | Primary Method | Shorthand Aliases | Description |
 | :--- | :--- | :--- |
 | `qr.log(data, type=...)` | — | Universal smart logging dispatcher |
-| `qr.log_metric(dict, step, epoch)` | `qr.metric_log` | Appends numerical metrics to `metrics.jsonl` |
+| `qr.log_metric(dict, step, epoch, sync)` | `qr.metric`, `qr.metric_log` | Appends metrics with adaptive fsync rate-limiting |
 | `qr.log_config(dict)` | `qr.config_log`, `qr.params` | Logs hyperparameters to manifest and `config.json` |
-| `qr.log_dataset(name, uri, ...)` | `qr.input_dataset`, `qr.dataset_log`, `qr.data_log` | Declares dataset inputs with streaming SHA-256 |
+| `qr.log_dataset(name, uri, ...)` | `qr.dataset`, `qr.input_dataset`, `qr.dataset_log`, `qr.data_log` | Declares dataset inputs with streaming SHA-256 |
 | `qr.log_artifact(path, kind, ...)` | `qr.artifact`, `qr.artifact_log` | Registers outputs with checksum and size tracking |
 | `qr.log_note(text)` | `qr.note` | Appends timestamped annotations to `notes.jsonl` |
+| `qr.seed(seed, deterministic=True)` | — | Seeds random, numpy, PyTorch and enables cuDNN determinism |
+| `qr.is_main_process()` | — | Returns True on primary rank (Rank 0) in distributed training |
 | `qr.timer(name)` | — | Context manager measuring execution duration |
 | `qr.activate(tag, params, ...)` | — | In-code runner for IDE Run/Debug executions |
 | `qr.init(tag, params, ...)` | — | Explicit run initializer at script start |
@@ -642,6 +678,13 @@ my-project/
                 ├── direct-packages.json  # AST-resolved distribution mapping
                 └── pip-freeze.txt        # Full environment freeze
 ```
+
+---
+
+## 🛡️ Quality Assurance & Security
+
+- **Automated Test Audit**: Runprint is validated with an exhaustive **68-test automated suite** covering subprocess isolation, Git dirty diffing, AST import detection, SQLite auto-reconciliation, and virtualenv reproduction. See [TESTING.md](TESTING.md).
+- **Air-Gapped & Local-First Security**: **100% offline operation** with zero telemetry and zero external network calls. Built and published via cryptographic PyPI Trusted Publishing (OIDC). See [SECURITY.md](SECURITY.md).
 
 ---
 

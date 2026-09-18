@@ -11,24 +11,28 @@ from qr.sdk import (
     artifact_log,
     config_log,
     data_log,
+    dataset,
     dataset_log,
     finish,
     init,
     input_dataset,
+    is_main_process,
     log,
     log_artifact,
     log_config,
     log_dataset,
     log_metric,
     log_note,
+    metric,
     metric_log,
     note,
     params,
     run,
+    seed,
     timer,
 )
 
-__version__ = "0.1.7"
+__version__ = "0.1.8"
 
 __all__ = [
     "__version__",
@@ -38,6 +42,8 @@ __all__ = [
     "run",
     "RunContext",
     "timer",
+    "seed",
+    "is_main_process",
     # Primary log_* API (IDE autocomplete friendly)
     "log",
     "log_metric",
@@ -45,7 +51,9 @@ __all__ = [
     "log_dataset",
     "log_artifact",
     "log_note",
-    # Aliases
+    # Shorthand aliases
+    "metric",
+    "dataset",
     "metric_log",
     "config_log",
     "dataset_log",

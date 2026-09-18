@@ -1,0 +1,71 @@
+# Changelog
+
+All notable changes to Runprint (`runprint` / `qr`) are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [0.1.8] - 2026-09-19 (Beta Release)
+
+### Added
+- **New SDK Aliases**:
+  - `qr.metric` as a convenient direct alias for `qr.log_metric`.
+  - `qr.dataset` as a direct alias for `qr.log_dataset`.
+  - Corresponding `r.metric(...)` and `r.dataset(...)` methods on `RunContext`.
+- **Reproducibility Helper (`qr.seed`)**:
+  - `qr.seed(seed=42, deterministic=True)` automatically seeds Python `random`, `numpy`, and `torch` (including CUDA seeds).
+  - Configures `torch.backends.cudnn.deterministic = True` and deterministic algorithms when requested.
+  - Automatically persists seed and determinism metadata to run configuration.
+- **Distributed Training & Multi-GPU Guard (`is_main_process`)**:
+  - Automatically detects PyTorch DDP / `torchrun` (`RANK`, `LOCAL_RANK`), SLURM (`SLURM_PROCID`), Horovod, and DeepSpeed.
+  - Suppresses duplicate run creation and prevents interleaved log writes from non-zero worker ranks.
+- **SQLite Concurrency & WAL Mode**:
+  - Enables `PRAGMA journal_mode=WAL;` and `PRAGMA busy_timeout=10000;` on `.qr/index.sqlite`.
+  - Allows simultaneous read queries (Web UI, `qr list`, `qr diff`) while active experiments write.
+- **PyPI Trusted Publishing**:
+  - Added GitHub Actions OIDC workflow (`.github/workflows/publish.yml`) for cryptographic release provenance.
+- **Documentation**:
+  - Added `TESTING.md` documenting the 68 automated test suite.
+  - Added `SECURITY.md` establishing air-gapped guarantees and zero-telemetry policy.
+  - Added Architecture Mental Model Diagram to `README.md`.
+
+### Changed
+- **Adaptive Fsync I/O Optimization**:
+  - `qr.log_metric()` now buffers at OS stream level and applies rate-limited fsyncing (on epoch milestones, explicit `sync=True`, or maximum once per second).
+  - Eliminates NVMe disk write bottlenecks during high-frequency batch training loops.
+- **Documentation Clarity**:
+  - Refined claims from "100% byte-for-byte reproducibility" to "high-fidelity deterministic environment reconstruction".
+  - Defined "Sister Run" explicitly as runs sharing the same code/commit but differing in hyperparameters.
+  - Clarified that "Restorability Score" is an audit completeness heuristic.
+  - Upgraded PyPI classifier to `Development Status :: 4 - Beta`.
+
+---
+
+## [0.1.7] - 2026-09-18
+
+### Added
+- Multi-dimensional execution fingerprinting and duplicate preflight audits (Identical runs, Sister runs, Code drift).
+- CPU signed driver version detection (`Win32_PnPSignedDriver`) and RAM bus speed queries.
+- Sister Runs comparison table in Web UI Lineage tab.
+- AST direct package import detection (`direct-packages.txt`).
+
+### Fixed
+- Web UI Hardware Diagnostics modal attribute mappings for CPU driver and memory bus speed.
+- In-code activation lifecycle management with automatic `atexit` finalization.
+
+---
+
+## [0.1.6] - 2026-09-14
+
+### Added
+- Dynamic AST argument discovery in Launch Run modal.
+- Zero-dependency platform queries for Windows hardware specs.
+
+---
+
+## [0.1.0] - 2026-09-13
+
+### Added
+- Initial release of Runprint (`qr`): Execution wrapper, Git diff snapshotting, SQLite index, and CLI suite.

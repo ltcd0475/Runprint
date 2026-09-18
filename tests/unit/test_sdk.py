@@ -390,5 +390,89 @@ def test_log_prefix_and_universal_log_type(tmp_path: Path):
     _reset_sdk_state()
 
 
+def test_sdk_new_v018_features(monkeypatch, tmp_path):
+    """Test qr.metric, qr.dataset, qr.seed, is_main_process, and RunContext aliases."""
+    from qr.sdk import _reset_sdk_state, _get_run_dir, is_main_process
+
+    _reset_sdk_state()
+    qr.init(cwd=tmp_path, tag="v018_test")
+
+    # 1. Test is_main_process
+    assert is_main_process() is True
+    monkeypatch.setenv("RANK", "1")
+    assert is_main_process() is False
+    monkeypatch.delenv("RANK", raising=False)
+    assert is_main_process() is True
+
+    # 2. Test qr.seed
+    seed_val = qr.seed(12345, deterministic=True)
+    assert seed_val == 12345
+
+    # 3. Test qr.metric
+    qr.metric({"train_loss": 0.12}, step=1, epoch=1, sync=True)
+    qr.metric({"train_loss": 0.08}, step=2, epoch=1)
+
+    # 4. Test qr.dataset
+    dummy_data = tmp_path / "features.csv"
+    dummy_data.write_text("a,b,c\n1,2,3\n", encoding="utf-8")
+    qr.dataset("Features", str(dummy_data), version="1.0")
+
+    run_dir = _get_run_dir()
+    assert run_dir is not None
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["inputs"]["parameters"]["random_seed"] == 12345
+    assert manifest["inputs"]["parameters"]["deterministic"] is True
+
+    ds = [d for d in manifest["inputs"]["datasets"] if d["name"] == "Features"]
+    assert len(ds) == 1
+    assert ds[0]["version"] == "1.0"
+
+    metrics = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text(encoding="utf-8").strip().splitlines()]
+    assert len(metrics) == 2
+    assert metrics[0]["train_loss"] == 0.12
+
+    qr.finish()
+    _reset_sdk_state()
+
+
+def test_sdk_run_context_new_methods(tmp_path):
+    """Test metric, dataset, and seed methods on RunContext."""
+    from qr.sdk import _reset_sdk_state
+
+    _reset_sdk_state()
+    with qr.run(cwd=tmp_path, tag="context_test") as r:
+        r.seed(777, deterministic=True)
+        r.metric({"loss": 0.05}, step=10, epoch=1)
+        
+        test_file = tmp_path / "test.txt"
+        test_file.write_text("data", encoding="utf-8")
+        r.dataset("MyData", str(test_file))
+
+        manifest = json.loads((r.run_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["inputs"]["parameters"]["random_seed"] == 777
+
+    _reset_sdk_state()
+
+
+def test_sqlite_wal_mode(tmp_path):
+    """Verify SQLite index sets WAL journal mode and busy timeout."""
+    import sqlite3
+    from qr.storage.index import RunIndex
+
+    db_path = tmp_path / "test_index.sqlite"
+    index = RunIndex(db_path)
+
+    with index._get_connection() as conn:
+        cursor = conn.execute("PRAGMA journal_mode")
+        mode = cursor.fetchone()[0]
+        assert str(mode).upper() == "WAL"
+
+        cursor = conn.execute("PRAGMA busy_timeout")
+        timeout = cursor.fetchone()[0]
+        assert int(timeout) >= 10000
+
+
+
 
 
