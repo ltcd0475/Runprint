@@ -176,14 +176,22 @@ The `runprint` Python SDK (`import qr`) provides rich, framework-agnostic utilit
 
 ### 1. Universal & Semantic Logging (`qr.log`, `qr.log_*`)
 
-The SDK provides both explicit `log_*` functions (for IDE autocomplete) and a universal `qr.log()` dispatcher:
+The SDK provides both explicit `log_*` functions (for strict typing and IDE autocomplete) and a universal `qr.log()` dispatcher with an **optional `type` parameter** (`"metric"` | `"config"` | `"dataset"` | `"artifact"` | `"note"`):
 
 ```python
 import qr
 
-# Universal smart logging: automatically infers payload type
-qr.log({"loss": 0.24, "val_acc": 0.942}, step=100, epoch=5) # logs metrics
-qr.log("Model convergence achieved at epoch 5")             # logs note
+# 1. Automatic Type Inference (type parameter is optional):
+# If type is omitted: dict is logged as "metric", str is logged as "note"
+qr.log({"loss": 0.24, "val_acc": 0.942}, step=100, epoch=5)  # Auto-infers type="metric"
+qr.log("Model convergence achieved at epoch 5")              # Auto-infers type="note"
+
+# 2. Explicit Type Dispatching (pass type="..."):
+qr.log({"learning_rate": 0.001, "batch_size": 32}, type="config")
+qr.log({"val_loss": 0.18, "f1_score": 0.92}, type="metric", epoch=10)
+qr.log("checkpoints/best_model.pt", type="artifact", kind="model")
+qr.log("cifar10", type="dataset", uri="data/cifar10")
+qr.log("Learning rate decayed by factor of 0.1", type="note")
 ```
 
 ---
@@ -279,33 +287,45 @@ qr.artifact("reports/confusion_matrix.png", kind="plot")
 
 ---
 
-### 6. In-Code Activation for IDEs (`qr.activate()`, `qr.init()`, `qr.finish()`)
+### 6. In-Code Activation for IDEs (`qr.init()`, `qr.activate()`, `qr.finish()`)
 
-Execute experiments without touching the terminal:
+When running experiments directly via your IDE's **Run / Debug** buttons (VS Code, PyCharm, Jupyter) without opening a terminal, **place `qr.init()` (or `qr.activate()`) at the very start of your training script**:
 
 ```python
 import qr
 
 def main():
-    # Option A: Initialize explicitly at the start of training
-    # qr.init(tag="resnet", params={"lr": 0.001})
+    # 🚀 1. Initialize at the VERY START:
+    # Immediately creates the run in .qr/runs/, records hardware and git state,
+    # marks status as 'running', and begins real-time stdout/stderr streaming to the Web UI!
+    qr.init(tag=["baseline", "cifar10"], params={"lr": 0.001, "batch_size": 32})
 
-    qr.input_dataset("dataset", "data/train.csv")
-    qr.params({"lr": 0.001, "batch_size": 32})
+    # 2. Declare datasets and hyperparameters
+    qr.input_dataset("cifar10", "data/cifar10")
     
-    # ... training logic ...
-    qr.log({"final_accuracy": 0.965})
-    qr.artifact("model.pt", kind="model")
+    # 3. Real-time metric tracking during training (fsynced immediately)
+    for epoch in range(10):
+        # ... training loop ...
+        qr.log({"loss": 0.25, "accuracy": 0.942}, epoch=epoch)
 
-    # Option B: Activate and finalize at the end before exit
-    qr.activate(tag=["baseline", "cifar10"])
+    # 4. Register outputs
+    qr.artifact("checkpoints/model.pt", kind="model")
+
+    # 5. Automatic finalization: Python atexit automatically finalizes upon script exit!
+    # (or call qr.finish() if you wish to conclude the run early)
 
 if __name__ == "__main__":
     main()
 ```
 
-- **CLI Compatibility**: If you later run this script via `qr run -- python train.py`, `qr.activate()` automatically detects the CLI session and acts as a transparent no-op.
-- **Crash Safety**: Registers `atexit` and `sys.excepthook` handlers so unexpected exceptions are recorded with `status: "failed"` and stack traces.
+#### Why `qr.init()` / `qr.activate()` Must Be Placed at the Start:
+
+- **Instant Web UI Visibility**: The run appears immediately on the Web UI dashboard with a live green `running` indicator from second 0.
+- **Live Terminal Log Streaming**: Stdout and stderr are teed and streamed in real-time over Server-Sent Events (SSE) to the Web UI as log lines are printed.
+- **Zero Data Loss on Crash or OOM**: Every call to `qr.log()` flushes and `fsync`s metrics directly to disk. If training crashes or is terminated midway (e.g. CUDA OOM or `Ctrl+C`), all preceding epochs and stack traces are safely preserved.
+- **Accurate Environmental Snapshots**: Captures the exact Git working tree state, hardware metrics, and environment packages at the moment training begins.
+- **Automatic Lifecycle Management**: Runprint automatically registers `atexit` and `sys.excepthook` handlers. When the script exits cleanly, the run is finalized as `completed`; if an unhandled exception occurs, it is recorded as `failed` with exit code `1`.
+- **CLI Compatibility**: If executed later via `qr run -- python train.py`, `qr.init()` / `qr.activate()` automatically recognizes the active CLI wrapper session and transparently integrates without creating duplicate runs.
 
 ---
 

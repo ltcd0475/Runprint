@@ -6,7 +6,7 @@ in-process experiment tracking for Python scripts.
 
 Can be run via:
 1. CLI wrapper: `qr run -- python train.py`
-2. In-code activation: Call `qr.activate()` inside `train.py` (e.g. before return).
+2. In-code activation: Call `qr.init()` or `qr.activate()` at the start of `train.py`.
 3. Context manager: `with qr.run(...) as r:` for GridSearch / multi-run loops.
 """
 
@@ -764,16 +764,12 @@ def activate(
     """
     Activate QR experiment tracking directly from Python code.
 
-    Can be called:
-    1. At the end of training / before return (e.g. `qr.activate()`):
-       Automatically initializes the run, commits all buffered metrics/artifacts,
-       saves the manifest & sqlite index, and prints the completion summary.
-    2. At the start of the script:
-       Initializes the run, captures git & hardware snapshots, and registers
-       an automatic completion hook upon script exit.
-    3. Seamlessly compatible with `qr run`:
-       If the script is executed via CLI (`qr run -- python ...`), `activate()`
-       automatically detects the existing CLI session and acts as a no-op.
+    Place at the start of training (e.g. `qr.activate()` or `qr.init()`):
+    - Initializes the run immediately, capturing Git, runtime, and hardware snapshots.
+    - Tees stdout & stderr for live streaming to the Web UI over SSE.
+    - Flushes & fsyncs metric updates directly to disk on each step/epoch.
+    - Registers automatic completion hooks upon script exit (via atexit & sys.excepthook).
+    - Seamlessly detects and reuses an active CLI wrapper session if executed via `qr run`.
 
     Args:
         tag: Optional tag or list of tags to label the experiment.
