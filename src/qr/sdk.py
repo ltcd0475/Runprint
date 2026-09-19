@@ -265,28 +265,120 @@ def _resolve_dataset_path(uri: str) -> Optional[Path]:
     return None
 
 
+TAG_FLAG_KEYS = {"tag", "tags", "run_tag", "run-tag", "runtags", "run_tags", "t"}
+
+
+def canonical_param_key(k: str) -> str:
+    """Normalize parameter key: strip leading dashes and convert hyphens to underscores."""
+    clean = k.lstrip("-")
+    return clean.replace("-", "_")
+
+
+def _normalize_tags(raw_tag: Any, raw_tags: Any = None) -> List[str]:
+    """Helper to parse tags from single string, list of strings, or comma-delimited strings."""
+    combined: List[str] = []
+    for item in (raw_tag, raw_tags):
+        if item is None:
+            continue
+        if isinstance(item, str):
+            for part in item.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in combined:
+                    combined.append(cleaned)
+        elif isinstance(item, (list, tuple, set)):
+            for sub in item:
+                for part in str(sub).split(","):
+                    cleaned = part.strip()
+                    if cleaned and cleaned not in combined:
+                        combined.append(cleaned)
+    return combined
+
+
 def log_metric(
-    metrics: Dict[str, Any],
+    metrics: Union[str, Dict[str, Any], None] = None,
+    val_or_step: Optional[Any] = None,
     step: Optional[Union[int, float]] = None,
     epoch: Optional[Union[int, float]] = None,
     sync: Optional[bool] = None,
+    tag: Optional[str] = None,
+    phase: Optional[str] = None,
+    split: Optional[str] = None,
+    main: Optional[Union[str, List[str]]] = None,
+    value: Optional[Any] = None,
+    **kwargs: Any,
 ) -> None:
     """
     Append structured training/evaluation metrics to `metrics.jsonl`.
     Flushes to OS buffer immediately for real-time Web UI streaming.
     Applies adaptive fsync rate-limiting (fsyncs on epoch milestones, explicit sync=True,
     or at most once per second) to eliminate disk I/O bottlenecks in tight training loops.
+
+    Args:
+        metrics: Dictionary of numerical metric key-values OR metric key string.
+        val_or_step: Metric value (if metrics is str) or step (if metrics is dict).
+        step: Optional batch / iteration step index.
+        epoch: Optional epoch index (displayed 1-based in UI).
+        sync: Optional explicit fsync to disk.
+        tag: Optional stage tag ('train', 'val', 'test', etc.).
+        phase: Alias for tag.
+        split: Alias for tag.
+        main: Key name or list of key names to highlight as primary metrics in UI charts.
+        value: Explicit metric value (if metrics is str).
     """
     if not is_main_process():
         return
 
     global _LAST_FSYNC_TIME
+
+    metric_dict: Dict[str, Any] = {}
+    actual_step = step
+    actual_epoch = epoch
+
+    if isinstance(metrics, dict):
+        metric_dict.update(metrics)
+        if actual_step is None and isinstance(val_or_step, (int, float)):
+            actual_step = val_or_step
+    elif isinstance(metrics, str):
+        if value is not None:
+            metric_dict[metrics] = value
+            if actual_step is None and isinstance(val_or_step, (int, float)):
+                actual_step = val_or_step
+        else:
+            metric_dict[metrics] = val_or_step
+    elif metrics is None and kwargs:
+        pass
+    elif metrics is not None:
+        metric_dict[str(metrics)] = val_or_step
+
+    if kwargs:
+        metric_dict.update(kwargs)
+
+    stage_tag = tag or phase or split
+    if not stage_tag:
+        for k in ("tag", "phase", "split", "stage"):
+            if k in metric_dict:
+                stage_tag = metric_dict.pop(k)
+                break
+
+    if main is None and "main" in metric_dict:
+        main = metric_dict.pop("main")
+
     payload: Dict[str, Any] = {"timestamp": time.time()}
-    if step is not None:
-        payload["step"] = step
-    if epoch is not None:
-        payload["epoch"] = epoch
-    payload.update(metrics)
+    if actual_step is not None:
+        payload["step"] = actual_step
+    if actual_epoch is not None:
+        payload["epoch"] = actual_epoch
+
+    if stage_tag:
+        payload["tag"] = str(stage_tag).strip()
+
+    if main is not None:
+        if isinstance(main, str):
+            payload["main"] = [main.strip()]
+        elif isinstance(main, (list, tuple, set)):
+            payload["main"] = [str(m).strip() for m in main if str(m).strip()]
+
+    payload.update(metric_dict)
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -298,7 +390,7 @@ def log_metric(
                 now = time.time()
                 should_fsync = (
                     sync is True
-                    or (sync is None and epoch is not None)
+                    or (sync is None and actual_epoch is not None)
                     or (sync is None and (now - _LAST_FSYNC_TIME >= 1.0))
                 )
                 if should_fsync:
@@ -318,7 +410,45 @@ metric_log = log_metric
 metric = log_metric
 
 
-def log_config(parameters: Dict[str, Any]) -> None:
+def log_model_summary(
+    model_stats: Dict[str, Any],
+    tag: Optional[str] = None,
+    phase: Optional[str] = None,
+    split: Optional[str] = None,
+    **kwargs: Any,
+) -> None:
+    """
+    Log static model architecture parameters (e.g. parameter counts, layer sizes)
+    to a dedicated model_summary.json file, preventing distortion of training loss curves.
+    """
+    if not is_main_process():
+        return
+    stage_tag = tag or phase or split or kwargs.get("stage")
+    data = dict(model_stats)
+    if stage_tag:
+        data["tag"] = str(stage_tag).strip()
+    run_dir = _get_run_dir()
+    if run_dir:
+        summary_path = run_dir / "model_summary.json"
+        try:
+            summary_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+
+# Backward-compatible aliases
+model_summary = log_model_summary
+model_stats = log_model_summary
+
+
+def log_config(
+    parameters: Union[str, Dict[str, Any], None] = None,
+    value: Any = None,
+    tag: Optional[str] = None,
+    phase: Optional[str] = None,
+    split: Optional[str] = None,
+    **kwargs: Any,
+) -> None:
     """
     Log hyperparameters and configuration parameters.
     Atomically updates manifest.json and writes config.json immediately.
@@ -336,10 +466,31 @@ def log_config(parameters: Dict[str, Any]) -> None:
         active_manifest = _ACTIVE_MANIFEST
         active_storage = _ACTIVE_RUN_STORAGE
 
-    _BUFFERED_PARAMS.update(parameters)
+    param_dict: Dict[str, Any] = {}
+    if isinstance(parameters, dict):
+        param_dict.update(parameters)
+        if value is not None and not tag and isinstance(value, str):
+            tag = value
+    elif isinstance(parameters, str):
+        param_dict[parameters] = value
+    elif parameters is None and kwargs:
+        pass
+    if kwargs:
+        param_dict.update(kwargs)
+
+    stage_tag = tag or phase or split
+    if not stage_tag:
+        for k in ("tag", "phase", "split", "stage"):
+            if k in param_dict:
+                stage_tag = param_dict.pop(k)
+                break
+
+    _BUFFERED_PARAMS.update(param_dict)
 
     if active_manifest:
-        active_manifest.inputs.parameters.update(parameters)
+        active_manifest.inputs.parameters.update(param_dict)
+        if stage_tag and str(stage_tag).strip() not in active_manifest.tags:
+            active_manifest.tags.append(str(stage_tag).strip())
         if active_storage:
             try:
                 active_storage.save_manifest(active_manifest)
@@ -352,28 +503,40 @@ def log_config(parameters: Dict[str, Any]) -> None:
 # Backward-compatible aliases
 config_log = log_config
 params = log_config
+config = log_config
 
 
-def log_artifact(path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
+def log_artifact(
+    path: str,
+    kind: Optional[str] = "generic",
+    metadata: Optional[Dict[str, Any]] = None,
+    tag: Optional[str] = None,
+    phase: Optional[str] = None,
+    split: Optional[str] = None,
+    **kwargs: Any,
+) -> None:
     """
     Register an output artifact reference (model checkpoint, eval report, plot, etc.).
-    Records path, size, and checksum.
+    Records path, size, checksum, and optional tag.
     Immediately persists to manifest.json and artifacts.json on disk.
     """
     if not is_main_process():
         return
 
+    stage_tag = tag or phase or split or kwargs.get("stage")
     file_path = Path(path)
     size_bytes = file_path.stat().st_size if file_path.is_file() else None
     checksum = _calculate_file_checksum(file_path)
 
-    record = {
+    record: Dict[str, Any] = {
         "path": str(path),
         "kind": kind or "generic",
         "size_bytes": size_bytes,
         "checksum": checksum,
         "metadata": metadata or {},
     }
+    if stage_tag:
+        record["tag"] = str(stage_tag).strip()
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -398,7 +561,16 @@ artifact = log_artifact
 artifact_log = log_artifact
 
 
-def log_dataset(name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
+def log_dataset(
+    name: Union[str, Dict[str, Any]],
+    uri: Optional[str] = None,
+    version: Optional[str] = None,
+    fingerprint: Optional[str] = None,
+    tag: Optional[str] = None,
+    phase: Optional[str] = None,
+    split: Optional[str] = None,
+    **kwargs: Any,
+) -> None:
     """
     Declare an input dataset reference, version, and fingerprint.
     Automatically calculates SHA256 fingerprint for local files or directories
@@ -408,21 +580,37 @@ def log_dataset(name: str, uri: str, version: Optional[str] = None, fingerprint:
     if not is_main_process():
         return
 
-    fp = fingerprint
+    stage_tag = tag or phase or split or kwargs.get("stage")
+    if isinstance(name, dict):
+        d_name = name.get("name", "dataset")
+        d_uri = name.get("uri", name.get("path", ""))
+        d_version = name.get("version", version)
+        d_fp = name.get("fingerprint", fingerprint)
+        if not stage_tag:
+            stage_tag = name.get("tag") or name.get("phase") or name.get("split") or name.get("stage")
+    else:
+        d_name = str(name)
+        d_uri = str(uri) if uri is not None else kwargs.get("path", "")
+        d_version = version or kwargs.get("version")
+        d_fp = fingerprint or kwargs.get("fingerprint")
+
+    fp = d_fp
     if fp and not fp.startswith("sha256:") and len(fp) == 64:
         fp = f"sha256:{fp}"
 
     if not fp:
-        resolved_p = _resolve_dataset_path(uri)
+        resolved_p = _resolve_dataset_path(d_uri)
         if resolved_p:
             fp = calculate_path_fingerprint(resolved_p)
 
-    record = {
-        "name": name,
-        "uri": str(uri),
-        "version": version,
+    record: Dict[str, Any] = {
+        "name": d_name,
+        "uri": str(d_uri),
+        "version": d_version,
         "fingerprint": fp,
     }
+    if stage_tag:
+        record["tag"] = str(stage_tag).strip()
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -474,11 +662,20 @@ data_log = log_dataset
 dataset = log_dataset
 
 
-def log_note(text: str) -> None:
+def log_note(
+    text: str,
+    tag: Optional[str] = None,
+    phase: Optional[str] = None,
+    split: Optional[str] = None,
+    **kwargs: Any,
+) -> None:
     """Append an annotation to notes.jsonl with immediate flush and fsync."""
     if not is_main_process():
         return
-    payload = {"timestamp": time.time(), "text": text}
+    stage_tag = tag or phase or split or kwargs.get("stage")
+    payload: Dict[str, Any] = {"timestamp": time.time(), "text": str(text)}
+    if stage_tag:
+        payload["tag"] = str(stage_tag).strip()
     run_dir = _get_run_dir()
     if run_dir:
         notes_path = run_dir / "notes.jsonl"
@@ -498,65 +695,102 @@ def log_note(text: str) -> None:
 
 # Backward-compatible alias
 note = log_note
+note_log = log_note
 
 
 def log(
     data: Any = None,
+    val_or_type: Optional[Any] = None,
     type: Optional[str] = None,
     step: Optional[Union[int, float]] = None,
     epoch: Optional[Union[int, float]] = None,
+    tag: Optional[str] = None,
+    phase: Optional[str] = None,
+    split: Optional[str] = None,
+    main: Optional[Union[str, List[str]]] = None,
     **kwargs: Any,
 ) -> None:
     """
-    Universal logging entrypoint.
+    Universal logging entrypoint supporting tag, phase, split, and main across all categories.
     
     Args:
-        data: The payload to log (dict of metrics/config, dataset name/dict, artifact path, or note text).
-        type: Optional explicit log type: 'metric' | 'config' | 'dataset' | 'artifact' | 'note'.
-              If None, automatically inferred:
-              - dict -> 'metric'
-              - str/other -> 'note'
+        data: The payload to log (dict of metrics/config, metric name, dataset name/dict, artifact path, or note text).
+        val_or_type: Optional value for key-value pair, or explicit type string.
+        type: Optional explicit log type: 'metric' | 'config' | 'dataset' | 'artifact' | 'note' | 'model_stats'.
         step: Optional step index (for 'metric').
         epoch: Optional epoch index (for 'metric').
-        **kwargs: Additional parameters for specific types:
-                  - For 'dataset': uri, version, fingerprint
-                  - For 'artifact': kind, metadata
+        tag: Optional stage tag ('train', 'val', 'test', etc.).
+        phase: Alias for tag.
+        split: Alias for tag.
+        main: Optional primary metric name or list of names.
+        **kwargs: Additional parameters.
     """
     t = type.lower() if type else None
-    if t == "metric" or (t is None and isinstance(data, dict)):
-        if isinstance(data, dict):
-            log_metric(data, step=step, epoch=epoch)
+    val_or_step = val_or_type
+
+    if t is None:
+        if isinstance(val_or_type, str) and val_or_type.lower() in (
+            "metric", "config", "dataset", "artifact", "note", "model_stats", "model_summary"
+        ):
+            t = val_or_type.lower()
+            val_or_step = None
+        elif isinstance(data, dict):
+            t = "metric"
+        elif isinstance(data, str) and val_or_step is not None:
+            t = "metric"
+        elif data is None and kwargs:
+            t = "metric"
+        elif isinstance(data, str):
+            t = "note"
+        else:
+            t = "metric"
+
+    extra_kw = dict(kwargs)
+    if t in ("model_stats", "model_summary"):
+        payload = data if isinstance(data, dict) else extra_kw
+        log_model_summary(payload, tag=tag, phase=phase, split=split)
+    elif t == "metric":
+        log_metric(
+            metrics=data,
+            val_or_step=val_or_step,
+            step=step,
+            epoch=epoch,
+            tag=tag,
+            phase=phase,
+            split=split,
+            main=main,
+            **extra_kw,
+        )
     elif t == "config":
-        if isinstance(data, dict):
-            log_config(data)
+        log_config(parameters=data, value=val_or_step, tag=tag, phase=phase, split=split, **extra_kw)
     elif t == "dataset":
         if isinstance(data, dict):
-            log_dataset(
-                name=data.get("name", "dataset"),
-                uri=data.get("uri", data.get("path", "")),
-                version=data.get("version"),
-                fingerprint=data.get("fingerprint"),
-            )
+            log_dataset(data, tag=tag, phase=phase, split=split, **extra_kw)
         else:
+            uri_val = val_or_step or extra_kw.pop("uri", str(data))
+            ver_val = extra_kw.pop("version", None)
+            fp_val = extra_kw.pop("fingerprint", None)
             log_dataset(
                 name=str(data),
-                uri=kwargs.get("uri", str(data)),
-                version=kwargs.get("version"),
-                fingerprint=kwargs.get("fingerprint"),
+                uri=uri_val,
+                version=ver_val,
+                fingerprint=fp_val,
+                tag=tag,
+                phase=phase,
+                split=split,
+                **extra_kw,
             )
     elif t == "artifact":
-        log_artifact(
-            path=str(data),
-            kind=kwargs.get("kind", "generic"),
-            metadata=kwargs.get("metadata"),
-        )
+        kind_val = extra_kw.pop("kind", "generic")
+        meta_val = extra_kw.pop("metadata", None)
+        log_artifact(path=str(data), kind=kind_val, metadata=meta_val, tag=tag, phase=phase, split=split, **extra_kw)
     elif t == "note":
-        log_note(str(data))
+        log_note(text=str(data), tag=tag, phase=phase, split=split, **extra_kw)
     else:
         if isinstance(data, dict):
-            log_metric(data, step=step, epoch=epoch)
+            log_metric(data, step=step, epoch=epoch, tag=tag, phase=phase, split=split, main=main, **extra_kw)
         else:
-            log_note(str(data))
+            log_note(str(data), tag=tag, phase=phase, split=split, **extra_kw)
 
 
 
@@ -626,10 +860,11 @@ def _coerce_param_value(val: str) -> Any:
         return val
 
 
-def _extract_cli_parameters(cmd_list: List[str]):
-    """Extract config files and CLI flags/parameters from command."""
+def _extract_cli_parameters(cmd_list: List[str]) -> Tuple[List[str], Dict[str, Any], List[str]]:
+    """Extract config files, CLI flags/parameters, and tags from command."""
     configs: List[str] = []
     params_dict: Dict[str, Any] = {}
+    detected_tags: List[str] = []
     skip_next = False
 
     for i, arg in enumerate(cmd_list):
@@ -645,14 +880,40 @@ def _extract_cli_parameters(cmd_list: List[str]):
         elif arg.startswith("--"):
             key_part = arg[2:]
             if "=" in key_part:
-                k, v = key_part.split("=", 1)
-                params_dict[k] = _coerce_param_value(v)
+                raw_k, raw_v = key_part.split("=", 1)
+                canon_k = canonical_param_key(raw_k)
+                if canon_k in TAG_FLAG_KEYS:
+                    for t in raw_v.split(","):
+                        ct = t.strip()
+                        if ct and ct not in detected_tags:
+                            detected_tags.append(ct)
+                else:
+                    params_dict[canon_k] = _coerce_param_value(raw_v)
             elif i + 1 < len(cmd_list) and not cmd_list[i + 1].startswith("-"):
-                params_dict[key_part] = _coerce_param_value(cmd_list[i + 1])
+                canon_k = canonical_param_key(key_part)
+                raw_v = cmd_list[i + 1]
+                if canon_k in TAG_FLAG_KEYS:
+                    for t in raw_v.split(","):
+                        ct = t.strip()
+                        if ct and ct not in detected_tags:
+                            detected_tags.append(ct)
+                else:
+                    params_dict[canon_k] = _coerce_param_value(raw_v)
                 skip_next = True
             else:
-                params_dict[key_part] = True
-    return configs, params_dict
+                canon_k = canonical_param_key(key_part)
+                if canon_k not in TAG_FLAG_KEYS:
+                    params_dict[canon_k] = True
+        elif arg.startswith("-") and len(arg) == 2:
+            short_k = arg[1]
+            if short_k in ("t",):
+                if i + 1 < len(cmd_list) and not cmd_list[i + 1].startswith("-"):
+                    for t in cmd_list[i + 1].split(","):
+                        ct = t.strip()
+                        if ct and ct not in detected_tags:
+                            detected_tags.append(ct)
+                    skip_next = True
+    return configs, params_dict, detected_tags
 
 
 def _format_timestamp(iso_str: Optional[str]) -> str:
@@ -842,13 +1103,16 @@ def _qr_excepthook(exc_type, exc_value, exc_traceback):
 def activate(
     *,
     tag: Optional[Union[str, List[str]]] = None,
+    tags: Optional[Union[str, List[str]]] = None,
     parent: Optional[str] = None,
     cwd: Optional[Union[str, Path]] = None,
+    run_dir: Optional[Union[str, Path]] = None,
     command: Optional[List[str]] = None,
     finalize: Optional[bool] = None,
     params: Optional[Dict[str, Any]] = None,
+    parameters: Optional[Dict[str, Any]] = None,
     force_new: bool = False,
-) -> Optional[str]:
+) -> Any:
     """
     Activate QR experiment tracking directly from Python code.
 
@@ -861,21 +1125,30 @@ def activate(
 
     Args:
         tag: Optional tag or list of tags to label the experiment.
+        tags: Alias for tag; can be a list of strings or comma-separated string.
         parent: Optional parent run ID for lineage tracking.
         cwd: Working directory (defaults to Path.cwd()).
+        run_dir: Alias for cwd.
         command: Command list (defaults to `python sys.argv`).
         finalize: Explicitly force finalization immediately (True) or keep open (False).
                   If None, auto-detected.
         params: In-code dictionary of hyperparameters/parameters to record.
+        parameters: Alias for params.
         force_new: If True, forces initialization of a new run even if a previous run state was active.
 
     Returns:
-        The active run_id.
+        The active run_id (also usable as a context manager).
     """
     global _ACTIVE_RUN_ID, _ACTIVE_RUN_DIR, _ACTIVE_RUN_STORAGE, _ACTIVE_MANIFEST, _IS_FINALIZED, _BUFFERED_PARAMS
 
+    if run_dir and not cwd:
+        cwd = run_dir
+    if parameters and not params:
+        params = parameters
+
     if not is_main_process():
-        return os.environ.get(ENV_RUN_ID) or _ACTIVE_RUN_ID
+        ret_id = os.environ.get(ENV_RUN_ID) or _ACTIVE_RUN_ID or ""
+        return _InitResult(ret_id) if "_InitResult" in globals() else ret_id
 
     if params:
         _BUFFERED_PARAMS.update(params)
@@ -886,14 +1159,64 @@ def activate(
         target = Path(cli_run_dir)
         if target.exists():
             _flush_buffers_to_dir(target)
+            manifest_file = target / "manifest.json"
+            if manifest_file.exists():
+                try:
+                    from qr.manifest import RunManifest
+                    manifest = RunManifest.from_file(manifest_file)
+                    updated = False
+
+                    # Merge tags without duplicates
+                    new_tags = _normalize_tags(tag, tags)
+                    for t in new_tags:
+                        if t not in manifest.tags:
+                            manifest.tags.append(t)
+                            updated = True
+
+                    # Merge params: CLI args have precedence over in-code params
+                    if params:
+                        overrides = dict(manifest.inputs.parameter_overrides or {})
+                        for raw_k, v in params.items():
+                            canon_k = canonical_param_key(raw_k)
+                            if canon_k in TAG_FLAG_KEYS:
+                                continue
+                            if canon_k in manifest.inputs.parameters:
+                                cli_val = manifest.inputs.parameters[canon_k]
+                                if cli_val != v:
+                                    overrides[canon_k] = {"cli_value": cli_val, "code_value": v}
+                                    updated = True
+                            else:
+                                manifest.inputs.parameters[canon_k] = v
+                                updated = True
+                        manifest.inputs.parameter_overrides = overrides
+
+                    from qr.project import find_project_root, get_qr_dir
+                    proj_root = find_project_root(target) or Path.cwd()
+                    q_dir = get_qr_dir(proj_root)
+                    from qr.storage.local import RunStorage
+                    _ACTIVE_RUN_ID = os.environ.get(ENV_RUN_ID) or manifest.run_id
+                    _ACTIVE_RUN_DIR = target
+                    _ACTIVE_RUN_STORAGE = RunStorage(q_dir, _ACTIVE_RUN_ID)
+                    _ACTIVE_MANIFEST = manifest
+
+                    if updated:
+                        _ACTIVE_RUN_STORAGE.save_manifest(manifest)
+                        config_file = target / "config.json"
+                        config_file.write_text(json.dumps(manifest.inputs.parameters, indent=2), encoding="utf-8")
+
+                        from qr.storage.index import RunIndex
+                        idx = RunIndex(q_dir / "index.sqlite")
+                        idx.upsert_run(manifest)
+                except Exception:
+                    pass
         return os.environ.get(ENV_RUN_ID)
 
     # 2. If an in-process run is already active and activate() is called again to finish
     if not force_new and _ACTIVE_RUN_DIR and not _IS_FINALIZED:
         if _ACTIVE_MANIFEST and _BUFFERED_PARAMS:
             _ACTIVE_MANIFEST.inputs.parameters.update(_BUFFERED_PARAMS)
-        if tag and _ACTIVE_MANIFEST:
-            new_tags = [tag] if isinstance(tag, str) else list(tag)
+        new_tags = _normalize_tags(tag, tags)
+        if new_tags and _ACTIVE_MANIFEST:
             for t in new_tags:
                 if t not in _ACTIVE_MANIFEST.tags:
                     _ACTIVE_MANIFEST.tags.append(t)
@@ -953,17 +1276,35 @@ def activate(
     else:
         cmd_list = ["python", *[str(a) for a in sys.argv]]
 
-    detected_configs, detected_params = _extract_cli_parameters(cmd_list)
-    # Merge in-code params with CLI detected params
-    detected_params.update(_BUFFERED_PARAMS)
+    detected_configs, detected_params, detected_tags = _extract_cli_parameters(cmd_list)
 
-    if detected_params:
+    # Merge parameters: CLI detected params have precedence over in-code params
+    merged_params: Dict[str, Any] = {}
+    overrides: Dict[str, Any] = {}
+    all_in_code = dict(_BUFFERED_PARAMS)
+    if params:
+        all_in_code.update(params)
+
+    for raw_k, in_code_v in all_in_code.items():
+        canon_k = canonical_param_key(raw_k)
+        if canon_k not in TAG_FLAG_KEYS:
+            merged_params[canon_k] = in_code_v
+
+    for canon_k, cli_v in detected_params.items():
+        if canon_k in merged_params and merged_params[canon_k] != cli_v:
+            overrides[canon_k] = {"cli_value": cli_v, "code_value": merged_params[canon_k]}
+        merged_params[canon_k] = cli_v
+
+    if merged_params:
         try:
-            (run_dir / "config.json").write_text(json.dumps(detected_params, indent=2), encoding="utf-8")
+            (run_dir / "config.json").write_text(json.dumps(merged_params, indent=2), encoding="utf-8")
         except Exception:
             pass
 
-    tags_list = [tag] if isinstance(tag, str) else list(tag or [])
+    tags_list = _normalize_tags(tag, tags)
+    for dt in detected_tags:
+        if dt not in tags_list:
+            tags_list.append(dt)
 
     tag_str = f" [magenta][{', '.join(tags_list)}][/magenta]" if tags_list else ""
     console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str} started [dim]({_format_timestamp(_PROCESS_START_ISO)})[/dim]")
@@ -1002,7 +1343,8 @@ def activate(
         hardware=hardware_snap,
         inputs=RunInputs(
             configs=detected_configs,
-            parameters=detected_params,
+            parameters=merged_params,
+            parameter_overrides=overrides,
             datasets=dataset_inputs,
         ),
         pid=curr_pid,
@@ -1036,7 +1378,7 @@ def activate(
     if should_finalize:
         _finalize_run(status="completed", exit_code=0)
 
-    return run_id
+    return _InitResult(run_id)
 
 
 def finish(status: str = "completed", exit_code: int = 0) -> None:
@@ -1044,100 +1386,52 @@ def finish(status: str = "completed", exit_code: int = 0) -> None:
     _finalize_run(status=status, exit_code=exit_code)
 
 
-def init(
-    *,
-    tag: Optional[Union[str, List[str]]] = None,
-    parent: Optional[str] = None,
-    cwd: Optional[Union[str, Path]] = None,
-    command: Optional[List[str]] = None,
-    params: Optional[Dict[str, Any]] = None,
-) -> Optional[str]:
-    """
-    Initialize a new QR experiment run at the start of training.
-    If a previous in-process run is still unfinalized, it is safely finalized first.
-    """
-    if not is_main_process():
-        return os.environ.get(ENV_RUN_ID) or _ACTIVE_RUN_ID
-
-    if _ACTIVE_RUN_DIR and not _IS_FINALIZED:
-        _finalize_run(status="completed", exit_code=0)
-    return activate(
-        tag=tag,
-        parent=parent,
-        cwd=cwd,
-        command=command,
-        finalize=False,
-        params=params,
-        force_new=True,
-    )
-
-
 class RunContext:
-    """Context object yielded by `with qr.run(...) as run:`."""
+    """Context object yielded by `with qr.run(...) as run:` or `with qr.init(...) as run:`."""
 
     def __init__(self, run_id: str, run_dir: Path):
         self.id = run_id
         self.run_id = run_id
         self.run_dir = run_dir
 
-    def log_metric(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None, sync: Optional[bool] = None) -> None:
-        log_metric(metrics, step=step, epoch=epoch, sync=sync)
+    def log_metric(self, *args: Any, **kwargs: Any) -> None:
+        log_metric(*args, **kwargs)
 
-    def log_config(self, parameters: Dict[str, Any]) -> None:
-        log_config(parameters)
+    def log_config(self, *args: Any, **kwargs: Any) -> None:
+        log_config(*args, **kwargs)
 
-    def log_dataset(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
-        log_dataset(name, uri, version, fingerprint)
+    def log_dataset(self, *args: Any, **kwargs: Any) -> None:
+        log_dataset(*args, **kwargs)
 
-    def log_artifact(self, path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
-        log_artifact(path, kind, metadata)
+    def log_artifact(self, *args: Any, **kwargs: Any) -> None:
+        log_artifact(*args, **kwargs)
 
-    def log_note(self, text: str) -> None:
-        log_note(text)
+    def log_note(self, *args: Any, **kwargs: Any) -> None:
+        log_note(*args, **kwargs)
 
-    def log(
-        self,
-        data: Any = None,
-        type: Optional[str] = None,
-        step: Optional[Union[int, float]] = None,
-        epoch: Optional[Union[int, float]] = None,
-        **kwargs: Any,
-    ) -> None:
-        log(data, type=type, step=step, epoch=epoch, **kwargs)
+    def log_model_summary(self, *args: Any, **kwargs: Any) -> None:
+        log_model_summary(*args, **kwargs)
 
-    # Primary and backward-compatible aliases
-    def metric(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None, sync: Optional[bool] = None) -> None:
-        log_metric(metrics, step=step, epoch=epoch, sync=sync)
+    def log(self, *args: Any, **kwargs: Any) -> None:
+        log(*args, **kwargs)
 
-    def metric_log(self, metrics: Dict[str, Any], step: Optional[Union[int, float]] = None, epoch: Optional[Union[int, float]] = None, sync: Optional[bool] = None) -> None:
-        log_metric(metrics, step=step, epoch=epoch, sync=sync)
-
-    def config_log(self, parameters: Dict[str, Any]) -> None:
-        log_config(parameters)
-
-    def artifact(self, path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
-        log_artifact(path, kind, metadata)
-
-    def artifact_log(self, path: str, kind: Optional[str] = "generic", metadata: Optional[Dict[str, Any]] = None) -> None:
-        log_artifact(path, kind, metadata)
-
-    def params(self, parameters: Dict[str, Any]) -> None:
-        log_config(parameters)
-
-    def note(self, text: str) -> None:
-        log_note(text)
-
-    def dataset(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
-        log_dataset(name, uri, version, fingerprint)
-
-    def input_dataset(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
-        log_dataset(name, uri, version, fingerprint)
-
-    def dataset_log(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
-        log_dataset(name, uri, version, fingerprint)
-
-    def data_log(self, name: str, uri: str, version: Optional[str] = None, fingerprint: Optional[str] = None) -> None:
-        log_dataset(name, uri, version, fingerprint)
+    # Aliases
+    metric = log_metric
+    metric_log = log_metric
+    config = log_config
+    config_log = log_config
+    params = log_config
+    parameters = log_config
+    dataset = log_dataset
+    dataset_log = log_dataset
+    input_dataset = log_dataset
+    data_log = log_dataset
+    artifact = log_artifact
+    artifact_log = log_artifact
+    note = log_note
+    note_log = log_note
+    model_summary = log_model_summary
+    model_stats = log_model_summary
 
     def seed(self, seed_val: int = 42, deterministic: bool = True) -> int:
         return seed(seed=seed_val, deterministic=deterministic)
@@ -1145,6 +1439,55 @@ class RunContext:
     def timer(self, name: str = "training_duration_seconds"):
         return timer(name)
 
+
+class _InitResult(str):
+    """String subclass that behaves as run_id and also supports context manager `with qr.init(...) as r:`."""
+
+    def __enter__(self) -> RunContext:
+        run_dir = _ACTIVE_RUN_DIR or Path.cwd()
+        return RunContext(run_id=str(self), run_dir=run_dir)
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+        if exc_type is not None:
+            _finalize_run(status="failed", exit_code=1)
+        else:
+            _finalize_run(status="completed", exit_code=0)
+        return False
+
+
+def init(
+    *,
+    tag: Optional[Union[str, List[str]]] = None,
+    tags: Optional[Union[str, List[str]]] = None,
+    parent: Optional[str] = None,
+    cwd: Optional[Union[str, Path]] = None,
+    run_dir: Optional[Union[str, Path]] = None,
+    command: Optional[List[str]] = None,
+    params: Optional[Dict[str, Any]] = None,
+    parameters: Optional[Dict[str, Any]] = None,
+) -> _InitResult:
+    """
+    Initialize a new QR experiment run at the start of training.
+    If a previous in-process run is still unfinalized, it is safely finalized first.
+    Can be used directly: `run_id = qr.init(...)` or as context manager: `with qr.init(...) as r:`.
+    """
+    if not is_main_process():
+        ret_id = os.environ.get(ENV_RUN_ID) or _ACTIVE_RUN_ID or ""
+        return _InitResult(ret_id)
+
+    if _ACTIVE_RUN_DIR and not _IS_FINALIZED:
+        _finalize_run(status="completed", exit_code=0)
+    res = activate(
+        tag=tag,
+        tags=tags,
+        parent=parent,
+        cwd=cwd or run_dir,
+        command=command,
+        finalize=False,
+        params=params or parameters,
+        force_new=True,
+    )
+    return _InitResult(res or "")
 
 
 class _RunContextManager:
@@ -1154,16 +1497,20 @@ class _RunContextManager:
         self,
         *,
         tag: Optional[Union[str, List[str]]] = None,
+        tags: Optional[Union[str, List[str]]] = None,
         parent: Optional[str] = None,
         cwd: Optional[Union[str, Path]] = None,
+        run_dir: Optional[Union[str, Path]] = None,
         command: Optional[List[str]] = None,
         params: Optional[Dict[str, Any]] = None,
+        parameters: Optional[Dict[str, Any]] = None,
     ):
         self.tag = tag
+        self.tags = tags
         self.parent = parent
-        self.cwd = cwd
+        self.cwd = cwd or run_dir
         self.command = command
-        self.params = params or {}
+        self.params = params or parameters or {}
         self.state: Optional[_RunState] = None
 
     def __enter__(self) -> RunContext:
@@ -1201,8 +1548,19 @@ class _RunContextManager:
         else:
             cmd_list = ["python", *[str(a) for a in sys.argv]]
 
-        detected_configs, detected_params = _extract_cli_parameters(cmd_list)
-        detected_params.update(self.params)
+        detected_configs, detected_params, detected_tags = _extract_cli_parameters(cmd_list)
+
+        merged_params: Dict[str, Any] = {}
+        overrides: Dict[str, Any] = {}
+        for raw_k, in_code_v in self.params.items():
+            canon_k = canonical_param_key(raw_k)
+            if canon_k not in TAG_FLAG_KEYS:
+                merged_params[canon_k] = in_code_v
+
+        for canon_k, cli_v in detected_params.items():
+            if canon_k in merged_params and merged_params[canon_k] != cli_v:
+                overrides[canon_k] = {"cli_value": cli_v, "code_value": merged_params[canon_k]}
+            merged_params[canon_k] = cli_v
 
         from qr.storage.index import extract_entrypoint, compute_execution_fingerprint
         entrypoint_str = extract_entrypoint(cmd_list)
@@ -1215,13 +1573,17 @@ class _RunContextManager:
             command=cmd_list,
             git_commit=git_snap.commit if git_snap else None,
             git_dirty=git_snap.dirty if git_snap else False,
-            parameters=detected_params,
+            parameters=merged_params,
         )
 
         runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root, script_path=script_file)
         hardware_snap = capture_hardware_snapshot()
 
-        tags_list = [self.tag] if isinstance(self.tag, str) else list(self.tag or [])
+        tags_list = _normalize_tags(self.tag, self.tags)
+        for dt in detected_tags:
+            if dt not in tags_list:
+                tags_list.append(dt)
+
         start_iso = datetime.now(timezone.utc).isoformat()
         start_perf = time.perf_counter()
 
@@ -1239,7 +1601,8 @@ class _RunContextManager:
             hardware=hardware_snap,
             inputs=RunInputs(
                 configs=detected_configs,
-                parameters=detected_params,
+                parameters=merged_params,
+                parameter_overrides=overrides,
             ),
             pid=os.getpid(),
             status="running",
@@ -1291,10 +1654,13 @@ class _RunContextManager:
 def run(
     *,
     tag: Optional[Union[str, List[str]]] = None,
+    tags: Optional[Union[str, List[str]]] = None,
     parent: Optional[str] = None,
     cwd: Optional[Union[str, Path]] = None,
+    run_dir: Optional[Union[str, Path]] = None,
     command: Optional[List[str]] = None,
     params: Optional[Dict[str, Any]] = None,
+    parameters: Optional[Dict[str, Any]] = None,
 ) -> _RunContextManager:
     """
     Context manager to execute and track an experiment run.
@@ -1302,17 +1668,18 @@ def run(
 
     Example:
         for depth in [3, 5, 10]:
-            with qr.run(tag="gridsearch", params={"depth": depth}) as r:
+            with qr.run(tags=["gridsearch", "v1"], params={"depth": depth}) as r:
                 model = train(depth)
-                qr.log({"score": model.score()})
+                qr.log({"score": model.score()}, tag="train", main="score")
                 qr.artifact("model.pkl")
     """
     return _RunContextManager(
         tag=tag,
+        tags=tags,
         parent=parent,
-        cwd=cwd,
+        cwd=cwd or run_dir,
         command=command,
-        params=params,
+        params=params or parameters,
     )
 
 

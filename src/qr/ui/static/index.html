@@ -334,6 +334,206 @@
     .status-failed { background: rgba(239, 68, 68, 0.2); color: var(--color-rose); }
     .status-interrupted { background: rgba(245, 158, 11, 0.2); color: var(--color-amber); }
 
+    /* Tag Pills & Detail Chips */
+    .tag-pill {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(139, 92, 246, 0.15);
+      color: #C084FC;
+      border: 1px solid rgba(139, 92, 246, 0.35);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      white-space: nowrap;
+    }
+    .tag-pill:hover {
+      background: rgba(139, 92, 246, 0.3);
+      border-color: #C084FC;
+      color: #FFFFFF;
+    }
+    .tag-chip-detail {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 12px;
+      background: rgba(6, 182, 212, 0.15);
+      color: var(--color-cyan);
+      border: 1px solid rgba(6, 182, 212, 0.3);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .tag-chip-detail:hover {
+      background: rgba(6, 182, 212, 0.25);
+      border-color: var(--color-cyan);
+    }
+    .cmd-quick-copy {
+      opacity: 0;
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 3px;
+      display: inline-flex;
+      align-items: center;
+      margin-left: auto;
+      transition: opacity 0.15s ease, color 0.15s ease;
+    }
+    .run-card:hover .cmd-quick-copy {
+      opacity: 1;
+    }
+    .cmd-quick-copy:hover {
+      color: var(--color-cyan);
+    }
+
+    /* Metric Pills Selector */
+    .metric-pill-btn {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 14px;
+      border: 1px solid var(--border-card);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      user-select: none;
+    }
+    .metric-pill-btn:hover {
+      border-color: var(--border-focus);
+      color: var(--text-main);
+    }
+    .metric-pill-btn.active {
+      background: rgba(6, 182, 212, 0.15);
+      color: var(--color-cyan);
+      border-color: var(--color-cyan);
+      font-weight: 600;
+    }
+    .metric-pill-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    /* Metrics Explorer Table Wrapper */
+    .metrics-explorer-wrapper {
+      max-height: 440px;
+      overflow-y: auto;
+      overflow-x: auto;
+      border: 1px solid var(--border-card);
+      border-radius: 8px;
+      scroll-behavior: smooth;
+      -webkit-overflow-scrolling: touch;
+    }
+    .metrics-explorer-wrapper::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .metrics-explorer-wrapper::-webkit-scrollbar-track {
+      background: var(--bg-surface);
+    }
+    .metrics-explorer-wrapper::-webkit-scrollbar-thumb {
+      background: var(--border-card);
+      border-radius: 3px;
+    }
+    .metrics-explorer-wrapper::-webkit-scrollbar-thumb:hover {
+      background: var(--text-muted);
+    }
+
+    /* Stage Subtabs */
+    .stage-subtab-btn {
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .stage-subtab-btn:hover {
+      color: var(--text-main);
+    }
+    .stage-subtab-btn.active {
+      background: var(--bg-surface);
+      color: var(--color-cyan);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+    }
+
+    /* Model Architecture Card */
+    .model-architecture-card {
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.8) 0%, rgba(30, 41, 59, 0.6) 100%);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 8px;
+      padding: 16px 20px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+    }
+    .model-stat-pill {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 6px;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .model-stat-title {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .model-stat-num {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--color-cyan);
+    }
+
+    /* Toast Notification */
+    #toast-notification {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: var(--bg-surface);
+      color: var(--text-main);
+      border: 1px solid var(--border-focus);
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+      z-index: 9999;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: all 0.2s ease;
+      pointer-events: none;
+    }
+    #toast-notification.show {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
     /* Detail Column (Right) */
     section.detail-column {
       flex: 1;
@@ -1235,51 +1435,66 @@
 
     <!-- Detail Column (Right) -->
     <section class="detail-column" id="detail-section">
-      <div class="detail-header" id="detail-header">
-        <div class="detail-heading-area">
-          <div class="detail-run-id" id="detail-run-id">Select a Run</div>
-          <span class="status-badge" id="detail-status-badge"></span>
-          <span id="detail-parent-badge" style="display:none; font-size:11px; color:var(--color-purple);"></span>
-        </div>
-        <div class="detail-actions">
-          <div class="restorability-meter-wrapper" id="detail-meter-box" style="display:none;">
-            <div class="meter-circle">
-              <svg viewBox="0 0 36 36">
-                <circle class="meter-bg" cx="18" cy="18" r="14"></circle>
-                <circle class="meter-val" id="meter-val-circle" cx="18" cy="18" r="14" stroke-dasharray="88" stroke-dashoffset="88"></circle>
-              </svg>
-              <div class="meter-text" id="meter-score-num">--</div>
-            </div>
-            <div class="meter-labels">
-              <span class="meter-title">Restorability</span>
-              <span class="meter-status" id="meter-status-txt">AUDIT</span>
-            </div>
+      <div class="detail-header" id="detail-header" style="flex-direction:column; align-items:stretch; gap:10px;">
+        <div style="display:flex; align-items:center; justify-content:space-between;">
+          <div class="detail-heading-area" style="gap:12px; align-items:center;">
+            <div class="detail-run-id" id="detail-run-id">Select a Run</div>
+            <span class="status-badge" id="detail-status-badge"></span>
+            <span id="detail-parent-badge" style="display:none; font-size:11px; color:var(--color-purple);"></span>
           </div>
-          <button class="btn btn-secondary" onclick="triggerRerunModal()">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
-            Rerun
-          </button>
-          <button class="btn btn-secondary" onclick="openCompareWithParent()">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
-            Compare
-          </button>
-          <button class="btn btn-secondary" onclick="exportReport('markdown')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-            Export Report
-          </button>
-          <button class="btn btn-danger" id="btn-kill-process" style="display:none;" onclick="abortCurrentRun()">
-            Stop / Kill
-          </button>
-          <button class="btn btn-danger" onclick="deleteCurrentRun()">
-            Delete
-          </button>
+          <div class="detail-actions">
+            <div class="restorability-meter-wrapper" id="detail-meter-box" style="display:none;">
+              <div class="meter-circle">
+                <svg viewBox="0 0 36 36">
+                  <circle class="meter-bg" cx="18" cy="18" r="14"></circle>
+                  <circle class="meter-val" id="meter-val-circle" cx="18" cy="18" r="14" stroke-dasharray="88" stroke-dashoffset="88"></circle>
+                </svg>
+                <div class="meter-text" id="meter-score-num">--</div>
+              </div>
+              <div class="meter-labels">
+                <span class="meter-title">Restorability</span>
+                <span class="meter-status" id="meter-status-txt">AUDIT</span>
+              </div>
+            </div>
+            <button class="btn btn-secondary" onclick="triggerRerunModal()">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+              Rerun
+            </button>
+            <button class="btn btn-secondary" onclick="openCompareWithParent()">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+              Compare
+            </button>
+            <button class="btn btn-secondary" onclick="exportReport('markdown')">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+              Export Report
+            </button>
+            <button class="btn btn-danger" id="btn-kill-process" style="display:none;" onclick="abortCurrentRun()">
+              Stop / Kill
+            </button>
+            <button class="btn btn-danger" onclick="deleteCurrentRun()">
+              Delete
+            </button>
+          </div>
+        </div>
+
+        <!-- Run Tags Row directly under ID -->
+        <div id="detail-tags-row" style="display:flex; gap:6px; flex-wrap:wrap; min-height:22px; align-items:center;">
+          <!-- Rendered dynamically -->
+        </div>
+
+        <!-- Command Summary Strip with 1-click jump to Command Tab -->
+        <div id="detail-cmd-row" style="display:flex; align-items:center; gap:8px; font-family:var(--font-mono); font-size:12px; color:var(--text-secondary); background:var(--bg-card); padding:5px 10px; border-radius:6px; border:1px solid var(--border-card); cursor:pointer;" onclick="switchTab('tab-command')" title="Click to view full command execution breakdown">
+          <span style="color:var(--color-cyan); font-weight:700;">$</span>
+          <span id="detail-cmd-summary" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;">-</span>
+          <span class="badge" style="font-size:10px; padding:2px 8px; background:var(--bg-surface); border:1px solid var(--border-card); color:var(--color-cyan); white-space:nowrap;">Command Tab &rarr;</span>
         </div>
       </div>
 
       <!-- Detail Navigation Tabs -->
       <nav class="detail-tabs">
         <div class="tab-item active" data-tab="tab-console" onclick="switchTab('tab-console')">Live Console</div>
-        <div class="tab-item" data-tab="tab-metrics" onclick="switchTab('tab-metrics')">Metrics & Charts</div>
+        <div class="tab-item" data-tab="tab-command" onclick="switchTab('tab-command')">Command & Execution</div>
+        <div class="tab-item" data-tab="tab-metrics" onclick="switchTab('tab-metrics')">Metrics & Curves</div>
         <div class="tab-item" data-tab="tab-config" onclick="switchTab('tab-config')">Config & Params</div>
         <div class="tab-item" data-tab="tab-audit" onclick="switchTab('tab-audit')">Reproducibility & Git Diff</div>
         <div class="tab-item" data-tab="tab-datasets" onclick="switchTab('tab-datasets')">Datasets & Artifacts</div>
@@ -1308,26 +1523,152 @@
           </div>
         </div>
 
+        <!-- Tab 1.5: Command & Execution Provenance -->
+        <div class="tab-pane" id="tab-command">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+            <div>
+              <h3 style="font-size:15px; font-weight:600; color:var(--text-main); margin:0;">Command Line Invocation & Execution Context</h3>
+              <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">Complete verbatim command, formatted flag breakdown, and reproducible command snippet</div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-secondary" onclick="copyRawCommand()">Copy Raw Command</button>
+              <button class="btn btn-primary" onclick="copyReproduceCommand()">Copy Reproduce Snippet</button>
+            </div>
+          </div>
+
+          <!-- Execution Context Strip -->
+          <div class="metrics-summary-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 20px;">
+            <div class="metric-card">
+              <div class="metric-card-title">Entrypoint Script</div>
+              <div class="metric-card-val" id="cmd-disp-entrypoint" style="font-size:13px; word-break:break-all;">-</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-title">Working Directory (CWD)</div>
+              <div class="metric-card-val" id="cmd-disp-cwd" style="font-size:12px; word-break:break-all;">-</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-title">Python Interpreter</div>
+              <div class="metric-card-val" id="cmd-disp-python" style="font-size:12px; word-break:break-all;">-</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-title">Status & Duration</div>
+              <div class="metric-card-val" id="cmd-disp-duration" style="font-size:13px;">-</div>
+            </div>
+          </div>
+
+          <!-- Formatted Command Breakdown -->
+          <div style="margin-bottom: 20px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 8px;">
+              <strong style="font-size:13px; color:var(--text-main);">Formatted Command Breakdown (Multi-Line)</strong>
+              <button class="btn btn-secondary" style="padding: 2px 8px; font-size: 11px;" onclick="copyFormattedCommand()">Copy Formatted</button>
+            </div>
+            <pre id="cmd-formatted-pre" style="background:var(--bg-base); border:1px solid var(--border-card); border-radius:8px; padding:14px; font-family:var(--font-mono); font-size:12px; color:var(--color-cyan); line-height:1.6; overflow-x:auto;"></pre>
+          </div>
+
+          <!-- Raw Verbatim Command -->
+          <div style="margin-bottom: 20px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 8px;">
+              <strong style="font-size:13px; color:var(--text-main);">Raw Invocation (Single-Line)</strong>
+              <button class="btn btn-secondary" style="padding: 2px 8px; font-size: 11px;" onclick="copyRawCommand()">Copy Raw</button>
+            </div>
+            <div id="cmd-raw-div" style="background:var(--bg-card); border:1px solid var(--border-card); border-radius:6px; padding:10px 14px; font-family:var(--font-mono); font-size:12px; color:var(--text-secondary); word-break:break-all;"></div>
+          </div>
+
+          <!-- Reproduce with Runprint -->
+          <div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 8px;">
+              <strong style="font-size:13px; color:var(--text-main);">Reproduce with QR CLI</strong>
+              <span style="font-size:11px; color:var(--text-muted);">Re-executes in identical environment and Git state</span>
+            </div>
+            <pre id="cmd-reproduce-pre" style="background:#0F1A2A; border:1px solid rgba(6,182,212,0.3); border-radius:6px; padding:12px 14px; font-family:var(--font-mono); font-size:12px; color:var(--color-emerald); overflow-x:auto;"></pre>
+          </div>
+        </div>
+
         <!-- Tab 2: Metrics & Curves -->
         <div class="tab-pane" id="tab-metrics">
-          <div class="metrics-summary-grid" id="metrics-extrema-cards">
-            <!-- Rendered dynamically -->
-          </div>
-          <div class="chart-container">
-            <div class="chart-header">
-              <strong style="font-size:14px;">Training Curves (Metrics vs Step/Epoch)</strong>
-              <div id="chart-metric-selector"></div>
+          <!-- Model Architecture & Parameter Complexity Card -->
+          <div id="model-architecture-card-container" style="display:none; margin-bottom:20px;"></div>
+
+          <!-- Metric Extrema Cards -->
+          <div class="metrics-summary-grid" id="metrics-extrema-cards"></div>
+
+          <!-- Interactive Multi-Series Chart Container -->
+          <div class="chart-container" style="margin-top:16px;">
+            <div class="chart-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+              <div style="display:flex; align-items:center; gap:12px;">
+                <strong style="font-size:14px; color:var(--text-main);">Training Curves & Multi-Series Explorer</strong>
+                <!-- X-Axis Toggle (Step vs Epoch) -->
+                <div style="display:flex; align-items:center; gap:4px; background:var(--bg-base); padding:2px; border-radius:6px; border:1px solid var(--border-card);">
+                  <button class="pill-btn active" id="btn-axis-step" onclick="toggleChartAxis('step')" style="padding:2px 8px; font-size:11px;">Step</button>
+                  <button class="pill-btn" id="btn-axis-epoch" onclick="toggleChartAxis('epoch')" style="padding:2px 8px; font-size:11px;">Epoch (1-based)</button>
+                </div>
+              </div>
+              <!-- Quick Filter Presets -->
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="selectChartSeriesPreset('main')">Reset to Main</button>
+                <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="selectChartSeriesPreset('loss')">Only Losses</button>
+                <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="selectChartSeriesPreset('acc')">Only Accuracies</button>
+                <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="selectChartSeriesPreset('all')">All Metrics</button>
+              </div>
             </div>
-            <div id="chart-svg-container">
-              <svg class="svg-chart" id="svg-metrics-chart" viewBox="0 0 800 240"></svg>
+
+            <!-- Series Selection Pills -->
+            <div id="metric-selector-pills" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;"></div>
+
+            <!-- SVG Multi-Series Chart -->
+            <div id="chart-svg-container" style="position:relative; width:100%; height:260px; background:var(--bg-card); border-radius:8px; border:1px solid var(--border-card); overflow:hidden;">
+              <svg class="svg-chart" id="svg-metrics-chart" viewBox="0 0 800 240" preserveAspectRatio="none" style="width:100%; height:100%; display:block;"></svg>
+              <div id="chart-tooltip" style="position:absolute; display:none; background:rgba(15,23,42,0.95); border:1px solid var(--border-focus); border-radius:6px; padding:6px 10px; font-size:11px; font-family:var(--font-mono); pointer-events:none; z-index:10; box-shadow:0 4px 12px rgba(0,0,0,0.5);"></div>
+            </div>
+
+            <!-- Series Legend Swatches -->
+            <div id="chart-series-legend" style="display:flex; flex-wrap:wrap; gap:12px; margin-top:10px; font-size:11px;"></div>
+          </div>
+
+          <!-- Section: Metrics Explorer Data Table (Grouped by Stage/Tag + 1-based Epoch) -->
+          <div style="margin-top: 24px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+              <div>
+                <h3 style="font-size:15px; font-weight:600; color:var(--text-main); margin:0;">Metrics Explorer & Granular Inspection</h3>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">Inspect time-series values per batch and epoch, filterable by stage tag (train / val / test)</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <!-- Stage Filter Sub-tabs -->
+                <div id="metrics-stage-subtabs" style="display:flex; gap:4px; background:var(--bg-card); padding:3px; border-radius:6px; border:1px solid var(--border-card);">
+                  <!-- Generated dynamically: [ All Stages ] [ train ] [ val ] [ test ] -->
+                </div>
+                <!-- Epoch Filter Dropdown -->
+                <select class="select-sort" id="metrics-epoch-filter" onchange="filterMetricsExplorerTable()" style="padding:4px 8px; font-size:12px;">
+                  <option value="all">All Epochs</option>
+                </select>
+                <!-- Search step -->
+                <input type="text" class="form-input" id="metrics-step-search" placeholder="Filter step..." oninput="filterMetricsExplorerTable()" style="width:110px; padding:4px 8px; font-size:12px;">
+              </div>
+            </div>
+
+            <!-- Smoothly Scrollable Table Container -->
+            <div class="metrics-explorer-wrapper" style="max-height: 420px; overflow-y: auto; border: 1px solid var(--border-card); border-radius: 8px;">
+              <table class="data-table" id="metrics-explorer-table" style="margin:0; width:100%;">
+                <thead id="metrics-explorer-thead" style="position:sticky; top:0; background:var(--bg-surface); z-index:2;">
+                  <!-- Dynamic Headers -->
+                </thead>
+                <tbody id="metrics-explorer-tbody">
+                  <!-- Dynamic Rows -->
+                </tbody>
+              </table>
             </div>
           </div>
-          <table class="data-table" id="metrics-extrema-table">
-            <thead>
-              <tr><th>Metric</th><th>Latest Value</th><th>Min Extrema</th><th>Max Extrema</th></tr>
-            </thead>
-            <tbody id="metrics-extrema-tbody"></tbody>
-          </table>
+
+          <!-- Extrema Table at bottom -->
+          <div style="margin-top:24px;">
+            <h4 style="font-size:13px; font-weight:600; color:var(--text-main); margin-bottom:8px;">All Metrics Extrema Overview</h4>
+            <table class="data-table" id="metrics-extrema-table">
+              <thead>
+                <tr><th>Metric</th><th>Latest Value</th><th>Min Extrema</th><th>Max Extrema</th></tr>
+              </thead>
+              <tbody id="metrics-extrema-tbody"></tbody>
+            </table>
+          </div>
         </div>
 
         <!-- Tab 3: Config & Parameters -->
@@ -1930,6 +2271,106 @@
       metric3: { name: 'Step', values: [] }
     };
 
+    // Metrics Explorer & Multi-Series Chart State Store
+    let currentMetricsData = [];
+    let currentMetricKeys = [];
+    let currentMainKeys = [];
+    let currentSelectedSeries = new Set();
+    let currentChartAxis = 'step'; // 'step' or 'epoch'
+    let currentStageFilter = 'all'; // 'all' or specific tag
+    let currentIsZeroBasedEpoch = false;
+    let currentExtrema = {};
+
+    // Non-blocking Toast Notification
+    function showToast(msg) {
+      let toast = document.getElementById('toast-notification');
+      if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'toast-notification';
+        document.body.appendChild(toast);
+      }
+      toast.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg><span>${escapeHtml(msg)}</span>`;
+      toast.classList.add('show');
+      setTimeout(() => {
+        toast.classList.remove('show');
+      }, 2200);
+    }
+
+    // High-performance ANSI Color Code to HTML Span Converter
+    function ansiToHtml(text) {
+      if (!text) return '';
+      const ansiColorMap = {
+        '30': '#64748B', // Black / Dark Gray
+        '31': '#F87171', // Red
+        '32': '#34D399', // Green
+        '33': '#FBBF24', // Yellow
+        '34': '#60A5FA', // Blue
+        '35': '#C084FC', // Magenta
+        '36': '#22D3EE', // Cyan
+        '37': '#F8FAFC', // White
+        '90': '#94A3B8', // Bright Black / Gray
+        '91': '#FCA5A5', // Bright Red
+        '92': '#6EE7B7', // Bright Green
+        '93': '#FDE047', // Bright Yellow
+        '94': '#93C5FD', // Bright Blue
+        '95': '#D8B4FE', // Bright Magenta
+        '96': '#67E8F9', // Bright Cyan
+        '97': '#FFFFFF', // Bright White
+      };
+
+      // HTML escape raw input first to avoid script injection
+      let html = escapeHtml(text);
+
+      // Handle ANSI color escape codes like \x1b[1;36m or \u001b[32m or [1;36m
+      html = html.replace(/(?:\x1b\[|\u001b\[|\[)([\d;]+)m/g, (match, codes) => {
+        const parts = codes.split(';');
+        if (parts.includes('0') || parts.includes('00')) {
+          return '</span>';
+        }
+        let styles = [];
+        parts.forEach(code => {
+          if (ansiColorMap[code]) {
+            styles.push(`color:${ansiColorMap[code]}`);
+          } else if (code === '1') {
+            styles.push('font-weight:700');
+          } else if (code === '4') {
+            styles.push('text-decoration:underline');
+          }
+        });
+        if (styles.length > 0) {
+          return `<span style="${styles.join(';')}">`;
+        }
+        return '';
+      });
+
+      // Strip cursor/carriage return sequences if any
+      html = html.replace(/(?:\x1b\[|\u001b\[)[0-9;]*[A-Za-z]/g, '');
+
+      return html;
+    }
+
+    // Quick Command Copy Helper
+    function copyQuickCmd(cmd, event) {
+      if (event) event.stopPropagation();
+      if (!cmd) return;
+      navigator.clipboard.writeText(cmd).then(() => {
+        showToast('Command copied to clipboard!');
+      }).catch(() => {
+        showToast('Failed to copy command');
+      });
+    }
+
+    // Filter Runs by Tag Helper
+    function filterByTag(tag, event) {
+      if (event) event.stopPropagation();
+      if (!tag) return;
+      const searchInput = document.getElementById('filter-search');
+      if (searchInput) {
+        searchInput.value = tag;
+        renderMasterList();
+      }
+    }
+
     function setViewMode(mode) {
       currentViewMode = mode;
       const bFlat = document.getElementById('btn-view-flat');
@@ -2013,7 +2454,8 @@
           const matchId = r.run_id.toLowerCase().includes(search);
           const matchCmd = (r.command || '').toLowerCase().includes(search);
           const matchCommit = (r.git_commit || '').toLowerCase().includes(search);
-          const matchTags = (r.tags || '').toLowerCase().includes(search);
+          const tagStr = Array.isArray(r.tags) ? r.tags.join(' ') : (r.tags || '');
+          const matchTags = tagStr.toLowerCase().includes(search);
           if (!matchId && !matchCmd && !matchCommit && !matchTags) return false;
         }
         return true;
@@ -2037,7 +2479,17 @@
         return;
       }
 
-      // View Mode: Tree by Script & Git Commit (Cách 2)
+      function buildTagsHtml(tags) {
+        let tagsArr = [];
+        if (Array.isArray(tags)) tagsArr = tags;
+        else if (typeof tags === 'string' && tags.trim()) tagsArr = tags.split(',').map(t => t.trim()).filter(Boolean);
+        if (tagsArr.length === 0) return '';
+        return `<div class="run-tags-list" style="display:flex; gap:4px; flex-wrap:wrap; margin:3px 0 5px 0;">` +
+          tagsArr.map(t => `<span class="tag-pill" onclick="filterByTag('${escapeHtml(t)}', event)" title="Filter by tag: ${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('') +
+          `</div>`;
+      }
+
+      // View Mode: Tree by Script & Git Commit
       if (currentViewMode === 'tree') {
         const scriptMap = new Map();
         filtered.forEach(r => {
@@ -2063,7 +2515,7 @@
           `;
           scriptGroup.appendChild(sHeader);
 
-          // Sub-group by Commit (Cách 2)
+          // Sub-group by Commit
           const commitMap = new Map();
           scriptRuns.forEach(r => {
             const commitKey = r.git_commit ? `${r.git_commit.substring(0, 7)}${r.git_dirty ? '*' : ''}` : 'no-git';
@@ -2106,13 +2558,14 @@
               card.className = `run-card ${isSelected ? 'selected' : ''}`;
               card.style.margin = '0';
               card.onclick = (e) => {
-                if (e.target.type === 'checkbox') return;
+                if (e.target.type === 'checkbox' || e.target.classList.contains('cmd-quick-copy') || e.target.classList.contains('tag-pill')) return;
                 selectRun(r.run_id);
               };
 
               const m = r.run_id.match(/-v(\d+)$/);
               const verStr = m ? `v${m[1]}` : 'v1';
               const isChecked = selectedForCompare.has(r.run_id);
+              const tagsHtml = buildTagsHtml(r.tags);
 
               card.innerHTML = `
                 <div class="run-card-top">
@@ -2124,7 +2577,11 @@
                   </div>
                   <span class="score-badge ${scoreClass}">${score}/100</span>
                 </div>
-                <div class="run-cmd-box">${escapeHtml(r.command || '')}</div>
+                ${tagsHtml}
+                <div class="run-cmd-box" style="position:relative; padding-right:24px;" title="${escapeHtml(r.command || '')}">
+                  ${escapeHtml(r.command || '')}
+                  <button class="cmd-quick-copy" onclick="copyQuickCmd('${escapeHtml(r.command || '')}', event)" title="Copy Command">&#x2398;</button>
+                </div>
                 <div class="run-card-meta">
                   <span>${timeAgo(r.started_at)}</span>
                   <span class="status-badge status-${r.status}">
@@ -2157,14 +2614,14 @@
         const card = document.createElement('div');
         card.className = `run-card ${isSelected ? 'selected' : ''}`;
         card.onclick = (e) => {
-          if (e.target.type === 'checkbox') return;
+          if (e.target.type === 'checkbox' || e.target.classList.contains('cmd-quick-copy') || e.target.classList.contains('tag-pill')) return;
           selectRun(r.run_id);
         };
 
         const m = r.run_id.match(/-v(\d+)$/);
         const verStr = m ? `v${m[1]}` : 'v1';
-
         const isChecked = selectedForCompare.has(r.run_id);
+        const tagsHtml = buildTagsHtml(r.tags);
 
         card.innerHTML = `
           <div class="run-card-top">
@@ -2175,7 +2632,11 @@
             </div>
             <span class="score-badge ${scoreClass}">${score}/100</span>
           </div>
-          <div class="run-cmd-box">${escapeHtml(r.command || '')}</div>
+          ${tagsHtml}
+          <div class="run-cmd-box" style="position:relative; padding-right:24px;" title="${escapeHtml(r.command || '')}">
+            ${escapeHtml(r.command || '')}
+            <button class="cmd-quick-copy" onclick="copyQuickCmd('${escapeHtml(r.command || '')}', event)" title="Copy Command">&#x2398;</button>
+          </div>
           <div class="run-card-meta">
             <span>${timeAgo(r.started_at)}</span>
             <span class="status-badge status-${r.status}">
@@ -2204,7 +2665,7 @@
         const data = await res.json();
         selectedRunDetail = data;
 
-        // Render Detail Header
+        // Render Detail Header Run ID & Badges
         document.getElementById('detail-run-id').textContent = data.manifest.run_id;
         const stBadge = document.getElementById('detail-status-badge');
         stBadge.className = `status-badge status-${data.manifest.status}`;
@@ -2216,6 +2677,34 @@
           parentBadge.textContent = `Parent: ${data.manifest.parent_run_id}`;
         } else {
           parentBadge.style.display = 'none';
+        }
+
+        // Render Run Tags row directly under ID
+        const tagsRow = document.getElementById('detail-tags-row');
+        let tags = data.manifest.tags || [];
+        if (typeof tags === 'string' && tags.trim()) tags = tags.split(',').map(t => t.trim()).filter(Boolean);
+        if (tagsRow) {
+          tagsRow.innerHTML = '';
+          if (tags.length > 0) {
+            tags.forEach(t => {
+              const chip = document.createElement('span');
+              chip.className = 'tag-chip-detail';
+              chip.textContent = t;
+              chip.title = `Filter by tag "${t}"`;
+              chip.onclick = (e) => filterByTag(t, e);
+              tagsRow.appendChild(chip);
+            });
+          } else {
+            tagsRow.innerHTML = '<span style="font-size:11px; color:var(--text-muted); font-style:italic;">No run tags</span>';
+          }
+        }
+
+        // Render Command Strip Summary
+        const cmdSummary = document.getElementById('detail-cmd-summary');
+        const fullCmd = Array.isArray(data.manifest.command) ? data.manifest.command.join(' ') : (data.manifest.command || '-');
+        if (cmdSummary) {
+          cmdSummary.textContent = fullCmd;
+          cmdSummary.title = fullCmd;
         }
 
         // Restorability Meter
@@ -2234,8 +2723,9 @@
         killBtn.style.display = data.manifest.status === 'running' ? 'inline-flex' : 'none';
 
         // Populate Tabs
+        loadCommandTab(data.manifest);
         loadConsoleLog(runId, data.manifest.status === 'running');
-        loadMetricsTab(runId);
+        loadMetricsTab(runId, data.model_stats);
         loadConfigTab(data.manifest);
         loadAuditTab(data.restorability, runId);
         loadDatasetsTab(data.manifest, data.artifacts);
@@ -2248,10 +2738,104 @@
       }
     }
 
+    // Command & Execution Tab Loader
+    function loadCommandTab(manifest) {
+      const fullCmd = Array.isArray(manifest.command) ? manifest.command.join(' ') : (manifest.command || '');
+      const entrypoint = manifest.entrypoint || extractScriptFromCmd(fullCmd);
+      const cwd = (manifest.runtime && manifest.runtime.working_directory) ? manifest.runtime.working_directory : (manifest.cwd || '-');
+      const pyVer = (manifest.runtime && manifest.runtime.python_version) ? manifest.runtime.python_version : '-';
+      const duration = (manifest.duration_seconds !== undefined && manifest.duration_seconds !== null) ? `${manifest.duration_seconds.toFixed(1)}s` : '-';
+      const status = manifest.status || 'unknown';
+
+      // Execution context cards
+      const epEl = document.getElementById('cmd-disp-entrypoint');
+      if (epEl) epEl.textContent = entrypoint;
+      const cwdEl = document.getElementById('cmd-disp-cwd');
+      if (cwdEl) cwdEl.textContent = cwd;
+      const pyEl = document.getElementById('cmd-disp-python');
+      if (pyEl) pyEl.textContent = pyVer;
+      const durEl = document.getElementById('cmd-disp-duration');
+      if (durEl) durEl.textContent = `${status.toUpperCase()} (${duration})`;
+
+      // Raw invocation
+      const rawDiv = document.getElementById('cmd-raw-div');
+      if (rawDiv) rawDiv.textContent = fullCmd || '(No command recorded)';
+
+      // Formatted Multi-Line Command with \
+      const fmtPre = document.getElementById('cmd-formatted-pre');
+      if (fmtPre) {
+        if (!fullCmd) {
+          fmtPre.textContent = '(No command recorded)';
+        } else {
+          // Tokenize arguments cleanly while respecting quotes
+          const tokens = fullCmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [fullCmd];
+          if (tokens.length <= 2) {
+            fmtPre.textContent = fullCmd;
+          } else {
+            let lines = [];
+            let currentLine = '';
+            tokens.forEach((tok, idx) => {
+              if (idx === 0) {
+                currentLine = tok;
+              } else if (idx === 1 && (tok.endsWith('.py') || !tok.startsWith('-'))) {
+                currentLine += ' ' + tok;
+                lines.push(currentLine + ' \\');
+                currentLine = '';
+              } else if (tok.startsWith('-')) {
+                if (currentLine) {
+                  lines.push('    ' + currentLine + ' \\');
+                }
+                currentLine = tok;
+              } else {
+                if (currentLine) {
+                  currentLine += ' ' + tok;
+                } else {
+                  currentLine = tok;
+                }
+              }
+            });
+            if (currentLine) {
+              lines.push('    ' + currentLine);
+            }
+            if (lines.length > 0 && lines[lines.length - 1].endsWith(' \\')) {
+              lines[lines.length - 1] = lines[lines.length - 1].slice(0, -2);
+            }
+            fmtPre.textContent = lines.join('\n');
+          }
+        }
+      }
+
+      // Reproduce snippet
+      const reproPre = document.getElementById('cmd-reproduce-pre');
+      if (reproPre) {
+        reproPre.textContent = `# 1-Click exact reproduction via QR\nqr rerun ${manifest.run_id}\n\n# Or re-execute directly in Runprint tracking:\nqr run -- ${fullCmd}`;
+      }
+    }
+
+    function copyRawCommand() {
+      if (!selectedRunDetail || !selectedRunDetail.manifest) return;
+      const cmd = Array.isArray(selectedRunDetail.manifest.command) 
+        ? selectedRunDetail.manifest.command.join(' ') 
+        : (selectedRunDetail.manifest.command || '');
+      navigator.clipboard.writeText(cmd).then(() => showToast('Raw command copied!'));
+    }
+
+    function copyFormattedCommand() {
+      const el = document.getElementById('cmd-formatted-pre');
+      if (!el) return;
+      navigator.clipboard.writeText(el.textContent).then(() => showToast('Formatted command copied!'));
+    }
+
+    function copyReproduceCommand() {
+      const el = document.getElementById('cmd-reproduce-pre');
+      if (!el) return;
+      navigator.clipboard.writeText(el.textContent).then(() => showToast('Reproduce snippet copied!'));
+    }
+
     // Tab 1: Terminal Console & SSE Live Streaming
     async function loadConsoleLog(runId, isRunning) {
       const pane = document.getElementById('console-output-pane');
-      pane.textContent = '';
+      pane.innerHTML = '';
 
       if (isRunning) {
         // Use Server-Sent Events (SSE)
@@ -2260,7 +2844,7 @@
           try {
             const msg = JSON.parse(e.data);
             if (msg.type === 'line') {
-              pane.textContent += msg.line;
+              pane.innerHTML += ansiToHtml(msg.line);
               autoScrollConsole();
             } else if (msg.type === 'done') {
               sseEventSource.close();
@@ -2276,7 +2860,8 @@
         try {
           const res = await fetch(`/api/runs/${runId}/logs`);
           const data = await res.json();
-          pane.textContent = data.stdout || (data.stderr ? `STDERR:\n${data.stderr}` : 'No logs recorded.');
+          const raw = data.stdout || (data.stderr ? `STDERR:\n${data.stderr}` : 'No logs recorded.');
+          pane.innerHTML = ansiToHtml(raw);
           autoScrollConsole();
         } catch (e) {
           pane.textContent = 'Error loading logs.';
@@ -2292,9 +2877,10 @@
     }
 
     function copyConsoleLogs() {
-      const text = document.getElementById('console-output-pane').textContent;
-      navigator.clipboard.writeText(text);
-      alert('Logs copied to clipboard!');
+      const text = document.getElementById('console-output-pane').innerText || document.getElementById('console-output-pane').textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('Logs copied to clipboard!');
+      });
     }
 
     function downloadStdoutLog() {
@@ -2302,30 +2888,47 @@
       window.open(`/api/runs/${selectedRunId}/logs`, '_blank');
     }
 
-    // Tab 2: Metrics Tab & Extrema Summary
-    async function loadMetricsTab(runId) {
+    // Tab 2: Metrics Tab & Extrema Summary + Multi-Series + Stage Grouping
+    async function loadMetricsTab(runId, modelStats) {
       const cardsGrid = document.getElementById('metrics-extrema-cards');
       const tbody = document.getElementById('metrics-extrema-tbody');
+      const archContainer = document.getElementById('model-architecture-card-container');
       cardsGrid.innerHTML = '';
       tbody.innerHTML = '';
+
+      // 1. Render Model Architecture & Parameter Complexity Card if available
+      renderModelArchitectureCard(modelStats);
 
       try {
         const res = await fetch(`/api/runs/${runId}/metrics`);
         const data = await res.json();
-        const metrics = data.metrics || [];
+        currentMetricsData = data.metrics || [];
+        currentMainKeys = data.main_keys || [];
 
-        if (metrics.length === 0) {
-          cardsGrid.innerHTML = '<div style="color:var(--text-muted); font-size:13px;">No metrics recorded via qr.log_metric().</div>';
+        if (currentMetricsData.length === 0) {
+          cardsGrid.innerHTML = '<div style="color:var(--text-muted); font-size:13px;">No metrics recorded via qr.log_metric() or qr.log().</div>';
+          document.getElementById('metric-selector-pills').innerHTML = '';
+          document.getElementById('svg-metrics-chart').innerHTML = '';
+          document.getElementById('chart-series-legend').innerHTML = '';
+          document.getElementById('metrics-stage-subtabs').innerHTML = '';
+          document.getElementById('metrics-explorer-tbody').innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">No metrics recorded.</td></tr>';
           return;
         }
 
-        // Aggregate extrema
+        // Standardize Epochs: Check if minimum epoch is 0
+        const rawEpochs = currentMetricsData.map(m => m.epoch).filter(e => typeof e === 'number');
+        currentIsZeroBasedEpoch = rawEpochs.length > 0 && Math.min(...rawEpochs) === 0;
+
+        // Extract and aggregate extrema, excluding static model params
         const extrema = {};
-        metrics.forEach(item => {
+        const dynamicKeys = new Set();
+        currentMetricsData.forEach(item => {
           for (let k in item) {
-            if (['step', 'epoch', 'timestamp'].includes(k)) continue;
+            if (['step', 'epoch', 'timestamp', 'phase', 'split', 'tag', 'main'].includes(k)) continue;
+            if (k.startsWith('model_params_') || k === 'total_parameters' || k === 'trainable_parameters') continue;
             const val = item[k];
             if (typeof val === 'number') {
+              dynamicKeys.add(k);
               if (!extrema[k]) {
                 extrema[k] = { latest: val, min: val, max: val, history: [] };
               }
@@ -2336,92 +2939,559 @@
             }
           }
         });
+        currentExtrema = extrema;
+        currentMetricKeys = Array.from(dynamicKeys).sort();
 
-        // Populate cards & table
+        // Populate Extrema Cards (Top)
         for (let k in extrema) {
           const ex = extrema[k];
+          const isMain = currentMainKeys.includes(k);
           const card = document.createElement('div');
           card.className = 'metric-card';
           card.innerHTML = `
-            <div class="metric-card-title">${escapeHtml(k)}</div>
+            <div class="metric-card-title" style="display:flex; justify-content:space-between; align-items:center;">
+              <span>${escapeHtml(k)}</span>
+              ${isMain ? '<span class="badge" style="font-size:9px; background:rgba(6,182,212,0.2); color:var(--color-cyan); border:1px solid rgba(6,182,212,0.4);">MAIN</span>' : ''}
+            </div>
             <div class="metric-card-val">${ex.latest.toFixed(4)}</div>
             <div class="metric-card-extrema">Min: ${ex.min.toFixed(4)} | Max: ${ex.max.toFixed(4)}</div>
           `;
           cardsGrid.appendChild(card);
 
+          // Populate Extrema Overview Table (Bottom)
           const tr = document.createElement('tr');
           tr.innerHTML = `
-            <td><strong>${escapeHtml(k)}</strong></td>
-            <td style="font-family:var(--font-mono); color:var(--color-cyan);">${ex.latest.toFixed(4)}</td>
+            <td><strong>${escapeHtml(k)}</strong> ${isMain ? '<span class="badge" style="font-size:10px; margin-left:6px; color:var(--color-cyan);">main</span>' : ''}</td>
+            <td style="font-family:var(--font-mono); color:var(--color-cyan); font-weight:700;">${ex.latest.toFixed(4)}</td>
             <td style="font-family:var(--font-mono);">${ex.min.toFixed(4)}</td>
             <td style="font-family:var(--font-mono);">${ex.max.toFixed(4)}</td>
           `;
           tbody.appendChild(tr);
         }
 
-        // Render SVG Line Chart
-        renderMetricsChart(metrics, extrema);
+        // Initialize default selected series: main keys or top keys
+        if (currentMainKeys.length > 0) {
+          currentSelectedSeries = new Set(currentMainKeys.filter(k => dynamicKeys.has(k)));
+        }
+        if (currentSelectedSeries.size === 0) {
+          // Select metrics containing 'loss' or 'acc', else first 2
+          const pref = currentMetricKeys.filter(k => k.toLowerCase().includes('loss') || k.toLowerCase().includes('acc'));
+          if (pref.length > 0) {
+            currentSelectedSeries = new Set(pref.slice(0, 3));
+          } else {
+            currentSelectedSeries = new Set(currentMetricKeys.slice(0, 2));
+          }
+        }
+
+        // Render Selector Pills
+        renderMetricSelectorPills();
+
+        // Render Multi-Series SVG Chart
+        renderMetricsChart();
+
+        // Render Stage Subtabs: [ All Stages ] [ train ] [ val ] [ test ]
+        renderStageSubtabs();
+
+        // Render Metrics Explorer Table
+        renderMetricsExplorerTable();
 
       } catch (e) {
         console.error("Failed to load metrics:", e);
       }
     }
 
-    function renderMetricsChart(metrics, extrema) {
-      const svg = document.getElementById('svg-metrics-chart');
-      svg.innerHTML = '';
-      const keys = Object.keys(extrema);
-      if (keys.length === 0) return;
+    // Helper: Render Model Architecture Complexity Card
+    function renderModelArchitectureCard(stats) {
+      const container = document.getElementById('model-architecture-card-container');
+      if (!container) return;
 
-      const primaryKey = keys[0];
-      const vals = extrema[primaryKey].history;
-      if (vals.length < 2) return;
+      if (!stats || !stats.total_parameters) {
+        container.style.display = 'none';
+        container.innerHTML = '';
+        return;
+      }
 
-      const minVal = extrema[primaryKey].min;
-      const maxVal = extrema[primaryKey].max;
-      const range = (maxVal - minVal) || 1;
+      function fmtCount(n) {
+        if (typeof n !== 'number') return 'N/A';
+        if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+        if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+        if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+        return n.toLocaleString();
+      }
 
-      const width = 800;
-      const height = 240;
-      const pad = 40;
+      const totalFmt = fmtCount(stats.total_parameters);
+      const trainFmt = fmtCount(stats.trainable_parameters);
+      const nonTrainFmt = fmtCount(stats.non_trainable_parameters || (stats.total_parameters - (stats.trainable_parameters || 0)));
+      const memStr = stats.memory_footprint_mb 
+        ? `${stats.memory_footprint_mb.toFixed(1)} MB` 
+        : (stats.memory_bytes ? `${(stats.memory_bytes / 1048576).toFixed(1)} MB` : 'N/A');
 
-      // Draw grid lines
-      let pathD = '';
-      vals.forEach((v, idx) => {
-        const x = pad + (idx / (vals.length - 1)) * (width - pad * 2);
-        const y = height - pad - ((v - minVal) / range) * (height - pad * 2);
-        if (idx === 0) pathD += `M ${x} ${y}`;
-        else pathD += ` L ${x} ${y}`;
-      });
-
-      svg.innerHTML = `
-        <line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}" stroke="#334155" stroke-width="1"/>
-        <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${height - pad}" stroke="#334155" stroke-width="1"/>
-        <text x="${pad}" y="${pad - 10}" fill="#94A3B8" font-size="11" font-family="JetBrains Mono">${primaryKey} (max: ${maxVal.toFixed(2)})</text>
-        <text x="${pad}" y="${height - pad + 20}" fill="#94A3B8" font-size="11" font-family="JetBrains Mono">min: ${minVal.toFixed(2)}</text>
-        <path d="${pathD}" fill="none" stroke="#06B6D4" stroke-width="2.5" stroke-linecap="round"/>
+      container.innerHTML = `
+        <div class="model-architecture-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-weight:700; font-size:13px; color:var(--text-main); text-transform:uppercase; letter-spacing:0.5px;">Model Architecture & Complexity</span>
+              <span class="badge" style="background:rgba(6,182,212,0.15); color:var(--color-cyan); border:1px solid rgba(6,182,212,0.3);">${escapeHtml(stats.model_class || 'Neural Network')}</span>
+            </div>
+            <div style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">Static Parameter Footprint</div>
+          </div>
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:12px;">
+            <div class="model-stat-pill">
+              <span class="model-stat-title">Total Parameters</span>
+              <span class="model-stat-num">${totalFmt}</span>
+              <span style="font-size:10px; color:var(--text-muted); font-family:var(--font-mono);">${stats.total_parameters.toLocaleString()}</span>
+            </div>
+            <div class="model-stat-pill">
+              <span class="model-stat-title">Trainable Parameters</span>
+              <span class="model-stat-num" style="color:var(--color-emerald);">${trainFmt}</span>
+              <span style="font-size:10px; color:var(--text-muted); font-family:var(--font-mono);">${(stats.trainable_parameters || 0).toLocaleString()}</span>
+            </div>
+            <div class="model-stat-pill">
+              <span class="model-stat-title">Non-Trainable</span>
+              <span class="model-stat-num" style="color:var(--text-muted);">${nonTrainFmt}</span>
+            </div>
+            <div class="model-stat-pill">
+              <span class="model-stat-title">Est. Memory Footprint</span>
+              <span class="model-stat-num" style="color:var(--color-purple);">${memStr}</span>
+            </div>
+          </div>
+        </div>
       `;
+      container.style.display = 'block';
     }
 
-    // Tab 3: Config & Parameters
+    // Series Selection Pills & Presets
+    const SERIES_COLORS = ['#06B6D4', '#10B981', '#8B5CF6', '#F59E0B', '#EF4444', '#3B82F6', '#EC4899', '#14B8A6'];
+
+    function getSeriesColor(key) {
+      const idx = currentMetricKeys.indexOf(key);
+      if (idx === -1) return '#06B6D4';
+      return SERIES_COLORS[idx % SERIES_COLORS.length];
+    }
+
+    function renderMetricSelectorPills() {
+      const pillsContainer = document.getElementById('metric-selector-pills');
+      if (!pillsContainer) return;
+      pillsContainer.innerHTML = '';
+
+      currentMetricKeys.forEach(key => {
+        const isSelected = currentSelectedSeries.has(key);
+        const color = getSeriesColor(key);
+        const pill = document.createElement('button');
+        pill.className = `metric-pill-btn ${isSelected ? 'active' : ''}`;
+        pill.innerHTML = `
+          <span class="pill-dot" style="background:${color};"></span>
+          <span>${escapeHtml(key)}</span>
+        `;
+        pill.onclick = () => {
+          if (currentSelectedSeries.has(key)) {
+            if (currentSelectedSeries.size > 1) {
+              currentSelectedSeries.delete(key);
+            } else {
+              showToast('At least one metric must be selected');
+              return;
+            }
+          } else {
+            currentSelectedSeries.add(key);
+          }
+          renderMetricSelectorPills();
+          renderMetricsChart();
+        };
+        pillsContainer.appendChild(pill);
+      });
+    }
+
+    function selectChartSeriesPreset(preset) {
+      if (preset === 'main') {
+        if (currentMainKeys.length > 0) {
+          currentSelectedSeries = new Set(currentMainKeys.filter(k => currentMetricKeys.includes(k)));
+        } else {
+          currentSelectedSeries = new Set(currentMetricKeys.slice(0, 2));
+        }
+      } else if (preset === 'loss') {
+        const losses = currentMetricKeys.filter(k => k.toLowerCase().includes('loss'));
+        currentSelectedSeries = new Set(losses.length > 0 ? losses : currentMetricKeys.slice(0, 1));
+      } else if (preset === 'acc') {
+        const accs = currentMetricKeys.filter(k => k.toLowerCase().includes('acc') || k.toLowerCase().includes('f1') || k.toLowerCase().includes('auc') || k.toLowerCase().includes('precision') || k.toLowerCase().includes('recall'));
+        currentSelectedSeries = new Set(accs.length > 0 ? accs : currentMetricKeys.slice(0, 1));
+      } else if (preset === 'all') {
+        currentSelectedSeries = new Set(currentMetricKeys);
+      }
+      renderMetricSelectorPills();
+      renderMetricsChart();
+    }
+
+    function toggleChartAxis(axis) {
+      currentChartAxis = axis;
+      const bStep = document.getElementById('btn-axis-step');
+      const bEpoch = document.getElementById('btn-axis-epoch');
+      if (bStep) bStep.classList.toggle('active', axis === 'step');
+      if (bEpoch) bEpoch.classList.toggle('active', axis === 'epoch');
+      renderMetricsChart();
+    }
+
+    // High-Resolution Multi-Series Interactive SVG Chart
+    function renderMetricsChart() {
+      const svg = document.getElementById('svg-metrics-chart');
+      const legendContainer = document.getElementById('chart-series-legend');
+      if (!svg) return;
+      svg.innerHTML = '';
+      if (legendContainer) legendContainer.innerHTML = '';
+
+      const activeKeys = Array.from(currentSelectedSeries);
+      if (activeKeys.length === 0 || currentMetricsData.length === 0) {
+        svg.innerHTML = '<text x="400" y="120" fill="#64748B" font-size="13" text-anchor="middle">Select at least one metric to display curve</text>';
+        return;
+      }
+
+      // Collect points for active series
+      // Each point: { xVal, yVal, step, epoch, key }
+      const seriesData = {};
+      activeKeys.forEach(k => { seriesData[k] = []; });
+
+      currentMetricsData.forEach((row, rowIdx) => {
+        const rowTag = row.tag || row.phase || row.split || '';
+        if (currentStageFilter !== 'all' && rowTag !== currentStageFilter) {
+          return;
+        }
+        const step = row.step !== undefined ? row.step : rowIdx;
+        const rawEpoch = row.epoch !== undefined ? row.epoch : 0;
+        const epochDisplay = currentIsZeroBasedEpoch ? (rawEpoch + 1) : rawEpoch;
+        const xVal = currentChartAxis === 'epoch' ? epochDisplay : step;
+
+        activeKeys.forEach(k => {
+          if (typeof row[k] === 'number') {
+            seriesData[k].push({
+              x: xVal,
+              y: row[k],
+              step: step,
+              epoch: epochDisplay,
+              key: k,
+              tag: rowTag
+            });
+          }
+        });
+      });
+
+      // Filter series with at least 1 point
+      const validSeries = activeKeys.filter(k => seriesData[k].length > 0);
+      if (validSeries.length === 0) {
+        const stageMsg = currentStageFilter !== 'all' ? ` in stage "${currentStageFilter}"` : '';
+        svg.innerHTML = `<text x="400" y="120" fill="#64748B" font-size="13" text-anchor="middle">No data points for selected series${stageMsg}</text>`;
+        return;
+      }
+
+      // Compute global X and Y extents
+      let minX = Infinity, maxX = -Infinity;
+      let minY = Infinity, maxY = -Infinity;
+
+      validSeries.forEach(k => {
+        seriesData[k].forEach(pt => {
+          minX = Math.min(minX, pt.x);
+          maxX = Math.max(maxX, pt.x);
+          minY = Math.min(minY, pt.y);
+          maxY = Math.max(maxY, pt.y);
+        });
+      });
+
+      if (minX === maxX) maxX = minX + 1;
+      if (minY === maxY) {
+        minY = minY - (minY === 0 ? 1 : Math.abs(minY) * 0.1);
+        maxY = maxY + (maxY === 0 ? 1 : Math.abs(maxY) * 0.1);
+      }
+      const rangeX = maxX - minX;
+      const rangeY = maxY - minY;
+
+      const W = 800;
+      const H = 240;
+      const padL = 50;
+      const padR = 24;
+      const padT = 24;
+      const padB = 36;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+
+      function scaleX(x) { return padL + ((x - minX) / rangeX) * plotW; }
+      function scaleY(y) { return padT + (1 - (y - minY) / rangeY) * plotH; }
+
+      // Draw Grid Lines (Horizontal 4 divisions)
+      let gridHtml = '';
+      for (let i = 0; i <= 4; i++) {
+        const yVal = minY + (rangeY * (i / 4));
+        const yPos = scaleY(yVal);
+        gridHtml += `
+          <line x1="${padL}" y1="${yPos}" x2="${W - padR}" y2="${yPos}" stroke="#1E293B" stroke-width="1" stroke-dasharray="${i === 0 || i === 4 ? 'none' : '3,3'}"/>
+          <text x="${padL - 8}" y="${yPos + 4}" fill="#64748B" font-size="10" font-family="JetBrains Mono" text-anchor="end">${yVal.toFixed(3)}</text>
+        `;
+      }
+
+      // Draw X-Axis Baseline & Ticks
+      gridHtml += `
+        <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#334155" stroke-width="1.5"/>
+        <text x="${padL}" y="${H - 12}" fill="#94A3B8" font-size="10" font-family="JetBrains Mono">${currentChartAxis === 'epoch' ? 'Epoch' : 'Step'} ${minX}</text>
+        <text x="${W - padR}" y="${H - 12}" fill="#94A3B8" font-size="10" font-family="JetBrains Mono" text-anchor="end">${currentChartAxis === 'epoch' ? 'Epoch' : 'Step'} ${maxX}</text>
+      `;
+
+      // Render Series Paths
+      let pathsHtml = '';
+      validSeries.forEach(k => {
+        const color = getSeriesColor(k);
+        const pts = seriesData[k];
+        let d = '';
+        pts.forEach((pt, idx) => {
+          const px = scaleX(pt.x);
+          const py = scaleY(pt.y);
+          if (idx === 0) d += `M ${px.toFixed(1)} ${py.toFixed(1)}`;
+          else d += ` L ${px.toFixed(1)} ${py.toFixed(1)}`;
+        });
+        pathsHtml += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+        // Draw points if few
+        if (pts.length <= 40) {
+          pts.forEach(pt => {
+            const px = scaleX(pt.x);
+            const py = scaleY(pt.y);
+            pathsHtml += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3" fill="${color}" stroke="var(--bg-card)" stroke-width="1"/>`;
+          });
+        }
+      });
+
+      svg.innerHTML = gridHtml + pathsHtml;
+
+      // Populate Legend Swatches
+      if (legendContainer) {
+        validSeries.forEach(k => {
+          const color = getSeriesColor(k);
+          const ex = currentExtrema[k] || { latest: 0 };
+          const item = document.createElement('div');
+          item.style.cssText = 'display:flex; align-items:center; gap:6px;';
+          item.innerHTML = `
+            <span style="display:inline-block; width:10px; height:10px; border-radius:2px; background:${color};"></span>
+            <span style="font-weight:600; color:var(--text-main); font-family:var(--font-mono);">${escapeHtml(k)}:</span>
+            <span style="color:${color}; font-family:var(--font-mono);">${ex.latest !== undefined ? ex.latest.toFixed(4) : '-'}</span>
+          `;
+          legendContainer.appendChild(item);
+        });
+      }
+
+      // Interactive Hover Crosshair & Tooltip
+      const container = document.getElementById('chart-svg-container');
+      const tooltip = document.getElementById('chart-tooltip');
+      if (container && tooltip) {
+        container.onmousemove = (e) => {
+          const rect = container.getBoundingClientRect();
+          const mouseX = e.clientX - rect.left;
+          const mouseY = e.clientY - rect.top;
+
+          // Convert mouseX to plot X coordinate
+          const relX = (mouseX / rect.width) * W;
+          if (relX < padL || relX > (W - padR)) {
+            tooltip.style.display = 'none';
+            return;
+          }
+
+          // Find closest data row
+          const hoverX = minX + ((relX - padL) / plotW) * rangeX;
+          let closestRow = null;
+          let minDist = Infinity;
+          currentMetricsData.forEach(r => {
+            const step = r.step !== undefined ? r.step : 0;
+            const ep = currentIsZeroBasedEpoch ? (r.epoch + 1) : r.epoch;
+            const curVal = currentChartAxis === 'epoch' ? ep : step;
+            const dist = Math.abs(curVal - hoverX);
+            if (dist < minDist) {
+              minDist = dist;
+              closestRow = r;
+            }
+          });
+
+          if (closestRow) {
+            const stepVal = closestRow.step !== undefined ? closestRow.step : '-';
+            const epVal = closestRow.epoch !== undefined ? (currentIsZeroBasedEpoch ? closestRow.epoch + 1 : closestRow.epoch) : '-';
+            let ttHtml = `<div style="color:var(--text-muted); font-size:10px; margin-bottom:4px; border-bottom:1px solid var(--border-card); padding-bottom:3px;">Step ${stepVal} • Epoch ${epVal} ${closestRow.tag ? '[' + closestRow.tag + ']' : ''}</div>`;
+            validSeries.forEach(k => {
+              if (closestRow[k] !== undefined) {
+                const color = getSeriesColor(k);
+                ttHtml += `<div style="display:flex; justify-content:space-between; gap:12px; margin-top:2px;">
+                  <span style="color:${color}; font-weight:600;">${escapeHtml(k)}:</span>
+                  <span style="color:var(--text-main); font-weight:700;">${Number(closestRow[k]).toFixed(4)}</span>
+                </div>`;
+              }
+            });
+            tooltip.innerHTML = ttHtml;
+            tooltip.style.display = 'block';
+
+            // Positioning within container
+            let ttLeft = mouseX + 14;
+            if (ttLeft + 180 > rect.width) ttLeft = mouseX - 190;
+            let ttTop = mouseY - 20;
+            if (ttTop < 10) ttTop = 10;
+            tooltip.style.left = `${ttLeft}px`;
+            tooltip.style.top = `${ttTop}px`;
+          }
+        };
+
+        container.onmouseleave = () => {
+          tooltip.style.display = 'none';
+        };
+      }
+    }
+
+    // Stage Sub-tabs: [ All Stages ] [ train ] [ val ] [ test ]
+    function renderStageSubtabs() {
+      const container = document.getElementById('metrics-stage-subtabs');
+      if (!container) return;
+      container.innerHTML = '';
+
+      // Find all distinct tags/phases/splits
+      const stageSet = new Set();
+      currentMetricsData.forEach(r => {
+        const tag = r.tag || r.phase || r.split;
+        if (tag) stageSet.add(tag);
+      });
+
+      const stages = ['all', ...Array.from(stageSet).sort()];
+      stages.forEach(st => {
+        const btn = document.createElement('button');
+        btn.className = `stage-subtab-btn ${currentStageFilter === st ? 'active' : ''}`;
+        btn.textContent = st === 'all' ? 'All Stages' : st;
+        btn.onclick = () => {
+          currentStageFilter = st;
+          renderStageSubtabs();
+          renderMetricsChart();
+          filterMetricsExplorerTable();
+        };
+        container.appendChild(btn);
+      });
+    }
+
+    // Metrics Explorer Data Table (Grouped by Stage/Tag + 1-based Epoch)
+    function renderMetricsExplorerTable() {
+      // 1. Populate Epoch Filter Dropdown
+      const epochSelect = document.getElementById('metrics-epoch-filter');
+      if (epochSelect) {
+        const curSelected = epochSelect.value;
+        epochSelect.innerHTML = '<option value="all">All Epochs</option>';
+        const epochSet = new Set();
+        currentMetricsData.forEach(r => {
+          if (r.epoch !== undefined && r.epoch !== null) {
+            const epNum = currentIsZeroBasedEpoch ? (r.epoch + 1) : r.epoch;
+            epochSet.add(epNum);
+          }
+        });
+        Array.from(epochSet).sort((a, b) => a - b).forEach(ep => {
+          const opt = document.createElement('option');
+          opt.value = String(ep);
+          opt.textContent = `Epoch ${ep}`;
+          epochSelect.appendChild(opt);
+        });
+        if (epochSet.has(Number(curSelected))) {
+          epochSelect.value = curSelected;
+        }
+      }
+
+      filterMetricsExplorerTable();
+    }
+
+    function filterMetricsExplorerTable() {
+      const thead = document.getElementById('metrics-explorer-thead');
+      const tbody = document.getElementById('metrics-explorer-tbody');
+      if (!thead || !tbody) return;
+
+      const epochFilter = document.getElementById('metrics-epoch-filter') ? document.getElementById('metrics-epoch-filter').value : 'all';
+      const stepSearch = document.getElementById('metrics-step-search') ? document.getElementById('metrics-step-search').value.trim().toLowerCase() : '';
+
+      // Filter rows
+      const filtered = currentMetricsData.filter(row => {
+        // Stage filter
+        const rowTag = row.tag || row.phase || row.split || '';
+        if (currentStageFilter !== 'all' && rowTag !== currentStageFilter) {
+          return false;
+        }
+        // Epoch filter
+        if (epochFilter !== 'all') {
+          const epNum = currentIsZeroBasedEpoch ? (row.epoch + 1) : row.epoch;
+          if (String(epNum) !== epochFilter) return false;
+        }
+        // Step search
+        if (stepSearch && row.step !== undefined) {
+          if (!String(row.step).toLowerCase().includes(stepSearch)) return false;
+        }
+        return true;
+      });
+
+      // Dynamic Columns: Step, Epoch (1-based), Stage/Tag, plus active metric keys
+      const displayKeys = currentMetricKeys.slice(0, 6); // Top columns
+      thead.innerHTML = `
+        <tr>
+          <th style="width:70px;">Step</th>
+          <th style="width:90px;">Epoch</th>
+          <th style="width:100px;">Stage / Tag</th>
+          ${displayKeys.map(k => `<th>${escapeHtml(k)}</th>`).join('')}
+        </tr>
+      `;
+
+      tbody.innerHTML = '';
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="${displayKeys.length + 3}" style="text-align:center; color:var(--text-muted); padding:16px;">No metrics match current stage / epoch filter.</td></tr>`;
+        return;
+      }
+
+      filtered.forEach((r, idx) => {
+        const stepVal = r.step !== undefined ? r.step : idx;
+        const epVal = r.epoch !== undefined ? (currentIsZeroBasedEpoch ? r.epoch + 1 : r.epoch) : '-';
+        const tagVal = r.tag || r.phase || r.split;
+
+        const tr = document.createElement('tr');
+        let colsHtml = `
+          <td style="font-family:var(--font-mono); font-weight:600; color:var(--text-main);">${stepVal}</td>
+          <td style="font-family:var(--font-mono); color:var(--color-cyan);">Epoch ${epVal}</td>
+          <td>${tagVal ? `<span class="badge" style="background:rgba(6,182,212,0.12); color:var(--color-cyan); border:1px solid rgba(6,182,212,0.3); font-size:10px;">${escapeHtml(tagVal)}</span>` : '<span style="color:var(--text-muted); font-size:11px;">-</span>'}</td>
+        `;
+
+        displayKeys.forEach(k => {
+          const val = r[k];
+          if (typeof val === 'number') {
+            colsHtml += `<td style="font-family:var(--font-mono);">${val.toFixed(4)}</td>`;
+          } else {
+            colsHtml += `<td style="color:var(--text-muted);">-</td>`;
+          }
+        });
+
+        tr.innerHTML = colsHtml;
+        tbody.appendChild(tr);
+      });
+    }
+
+    // Tab 3: Config & Parameters (With Deduplication and CLI Override Badges)
+    const TAG_FLAG_KEYS = new Set(['run_tag', 'run_tags', 'tag', 'tags']);
+
     function loadConfigTab(manifest) {
       const tbody = document.getElementById('params-tbody');
       tbody.innerHTML = '';
       const params = (manifest.inputs && manifest.inputs.parameters) ? manifest.inputs.parameters : {};
+      const overrides = (manifest.inputs && manifest.inputs.parameter_overrides) ? manifest.inputs.parameter_overrides : {};
       const keys = Object.keys(params).sort();
 
-      if (keys.length === 0) {
+      // Filter out tag keys so they don't pollute the parameter list
+      const filteredKeys = keys.filter(k => !TAG_FLAG_KEYS.has(k.toLowerCase()));
+
+      if (filteredKeys.length === 0) {
         tbody.innerHTML = '<tr><td colspan="3" style="text-align:center; color:var(--text-muted);">No parameters recorded.</td></tr>';
         return;
       }
 
-      keys.forEach(k => {
+      filteredKeys.forEach(k => {
         const v = params[k];
+        const isOverridden = overrides.hasOwnProperty(k);
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td class="param-key">${escapeHtml(k)}</td>
+          <td class="param-key">
+            <span>${escapeHtml(k)}</span>
+            ${isOverridden ? '<span class="badge" style="margin-left:8px; font-size:9px; background:rgba(6,182,212,0.15); color:var(--color-cyan); border:1px solid rgba(6,182,212,0.35);">CLI Override</span>' : ''}
+          </td>
           <td class="param-val">${escapeHtml(String(v))}</td>
-          <td style="color:var(--text-muted);">${typeof v}</td>
+          <td style="color:var(--text-muted); font-size:12px;">${typeof v}</td>
         `;
         tbody.appendChild(tr);
       });
@@ -3824,7 +4894,7 @@
 
       // Reset Terminal
       const term = document.getElementById('cockpit-terminal-output');
-      term.textContent = `[Runprint ProcessSupervisor] Spawned subprocess for ${runId}\n[Runprint] Streaming live stdout/stderr...\n\n`;
+      term.innerHTML = ansiToHtml(`[Runprint ProcessSupervisor] Spawned subprocess for ${runId}\n[Runprint] Streaming live stdout/stderr...\n\n`);
 
       // Start elapsed timer
       clearInterval(studioTimerInterval);
@@ -3929,7 +4999,7 @@
     function appendStudioTerminal(text) {
       studioRawLogs += text;
       const pane = document.getElementById('cockpit-terminal-output');
-      pane.textContent += text;
+      pane.innerHTML += ansiToHtml(text);
       if (document.getElementById('cockpit-auto-scroll').checked) {
         pane.scrollTop = pane.scrollHeight;
       }
@@ -4103,17 +5173,18 @@
       const q = document.getElementById('cockpit-terminal-search').value.toLowerCase();
       const pane = document.getElementById('cockpit-terminal-output');
       if (!q) {
-        pane.textContent = studioRawLogs;
+        pane.innerHTML = ansiToHtml(studioRawLogs);
       } else {
         const lines = studioRawLogs.split('\n');
         const matched = lines.filter(l => l.toLowerCase().includes(q));
-        pane.textContent = matched.join('\n');
+        pane.innerHTML = ansiToHtml(matched.join('\n'));
       }
     }
 
     function copyCockpitTerminal() {
-      navigator.clipboard.writeText(studioRawLogs);
-      alert('Terminal logs copied to clipboard!');
+      navigator.clipboard.writeText(studioRawLogs).then(() => {
+        showToast('Terminal logs copied to clipboard!');
+      });
     }
 
     function downloadCockpitTerminal() {

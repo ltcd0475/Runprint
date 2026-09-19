@@ -70,6 +70,7 @@ class RunInputs(BaseModel):
     """Declared or detected inputs to the experiment."""
     configs: List[str] = Field(default_factory=list, description="Config file paths detected or declared")
     parameters: Dict[str, Any] = Field(default_factory=dict, description="CLI parameters extracted from command argv")
+    parameter_overrides: Dict[str, Any] = Field(default_factory=dict, description="Metadata on parameter sources and overrides")
     datasets: List[DatasetInput] = Field(default_factory=list, description="Input dataset references")
 
 

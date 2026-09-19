@@ -128,10 +128,14 @@ def _coerce_param_value(val: str):
         return val
 
 
+from qr.sdk import TAG_FLAG_KEYS, canonical_param_key, _normalize_tags
+
+
 def extract_cli_parameters(cmd_list: List[str]):
     """Extract config files and CLI flags/parameters from command."""
     configs: List[str] = []
-    params = {}
+    params: Dict[str, Any] = {}
+    detected_tags: List[str] = []
     skip_next = False
 
     for i, arg in enumerate(cmd_list):
@@ -147,14 +151,40 @@ def extract_cli_parameters(cmd_list: List[str]):
         elif arg.startswith("--"):
             key_part = arg[2:]
             if "=" in key_part:
-                k, v = key_part.split("=", 1)
-                params[k] = _coerce_param_value(v)
+                raw_k, raw_v = key_part.split("=", 1)
+                canon_k = canonical_param_key(raw_k)
+                if canon_k in TAG_FLAG_KEYS:
+                    for t in raw_v.split(","):
+                        ct = t.strip()
+                        if ct and ct not in detected_tags:
+                            detected_tags.append(ct)
+                else:
+                    params[canon_k] = _coerce_param_value(raw_v)
             elif i + 1 < len(cmd_list) and not cmd_list[i + 1].startswith("-"):
-                params[key_part] = _coerce_param_value(cmd_list[i + 1])
+                canon_k = canonical_param_key(key_part)
+                raw_v = cmd_list[i + 1]
+                if canon_k in TAG_FLAG_KEYS:
+                    for t in raw_v.split(","):
+                        ct = t.strip()
+                        if ct and ct not in detected_tags:
+                            detected_tags.append(ct)
+                else:
+                    params[canon_k] = _coerce_param_value(raw_v)
                 skip_next = True
             else:
-                params[key_part] = True
-    return configs, params
+                canon_k = canonical_param_key(key_part)
+                if canon_k not in TAG_FLAG_KEYS:
+                    params[canon_k] = True
+        elif arg.startswith("-") and len(arg) == 2:
+            short_k = arg[1]
+            if short_k in ("t",):
+                if i + 1 < len(cmd_list) and not cmd_list[i + 1].startswith("-"):
+                    for t in cmd_list[i + 1].split(","):
+                        ct = t.strip()
+                        if ct and ct not in detected_tags:
+                            detected_tags.append(ct)
+                    skip_next = True
+    return configs, params, detected_tags
 
 
 @main.command(context_settings={"ignore_unknown_options": True})
@@ -202,7 +232,8 @@ def run(
     index = RunIndex(db_path)
 
     # Detect explicit config file flags and CLI parameters in argv
-    detected_configs, detected_params = extract_cli_parameters(cmd_list)
+    detected_configs, detected_params, detected_tags = extract_cli_parameters(cmd_list)
+    merged_tags = _normalize_tags(list(tag), detected_tags)
     entrypoint_str = extract_entrypoint(cmd_list)
     script_file = (work_dir / entrypoint_str).resolve() if entrypoint_str else None
 
@@ -296,7 +327,7 @@ def run(
         parent_run_id=parent,
         entrypoint=entrypoint_str,
         execution_fingerprint=fingerprint,
-        tags=list(tag),
+        tags=merged_tags,
         notes=notes,
         command=cmd_list,
         cwd=str(work_dir),
@@ -311,7 +342,7 @@ def run(
     storage.save_manifest(manifest)
     index.upsert_run(manifest)
 
-    tag_str = f" [magenta][{', '.join(tag)}][/magenta]" if tag else ""
+    tag_str = f" [magenta][{', '.join(merged_tags)}][/magenta]" if merged_tags else ""
     console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str} started [dim]({datetime.now().strftime('%H:%M:%S')})[/dim]")
 
     # Execute command with live tee logging
@@ -374,6 +405,26 @@ def run(
         stderr_log_path=storage.stderr_path,
         env_overrides=env_overrides,
     )
+
+    # Preserve in-code updates (tags, parameters, parameter_overrides, notes) written by child process
+    if storage.manifest_path.exists():
+        try:
+            on_disk = storage.load_manifest()
+            for t in on_disk.tags:
+                if t not in manifest.tags:
+                    manifest.tags.append(t)
+            # Retain in-code parameters while preserving CLI detected precedence
+            for pk, pv in on_disk.inputs.parameters.items():
+                if pk not in manifest.inputs.parameters:
+                    manifest.inputs.parameters[pk] = pv
+            if on_disk.inputs.parameter_overrides:
+                manifest.inputs.parameter_overrides = on_disk.inputs.parameter_overrides
+            if on_disk.inputs.datasets and not manifest.inputs.datasets:
+                manifest.inputs.datasets = on_disk.inputs.datasets
+            if on_disk.notes and not manifest.notes:
+                manifest.notes = on_disk.notes
+        except Exception:
+            pass
 
     # Collect SDK outputs (artifacts & datasets if registered)
     datasets_file = run_dir / "inputs_datasets.json"

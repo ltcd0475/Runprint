@@ -405,7 +405,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 cmd_parts = shlex.split(cmd_str, posix=(sys.platform != "win32"))
             except Exception:
                 cmd_parts = cmd_str.split()
-            detected_cfgs, detected_pms = extract_cli_parameters(cmd_parts)
+            detected_cfgs, detected_pms, _ = extract_cli_parameters(cmd_parts)
             entrypoint_str = extract_entrypoint(cmd_parts)
 
             from qr.snapshot.git import _run_git, is_git_repository
@@ -642,8 +642,19 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                                 "restorability_score": r.get("restorability_score"),
                             })
 
+                model_stats = {}
+                ms_file = storage.run_dir / "model_summary.json"
+                if not ms_file.exists():
+                    ms_file = storage.run_dir / "model_stats.json"
+                if ms_file.exists():
+                    try:
+                        model_stats = json.loads(ms_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        model_stats = {}
+
                 self._send_json({
                     "manifest": json.loads(manifest.to_json()),
+                    "model_stats": model_stats,
                     "artifacts": artifacts_list,
                     "packages_lock_content": packages_lock_content,
                     "packages_direct_content": packages_direct_content,
@@ -677,14 +688,24 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             run_id = m_metrics.group(1)
             storage = RunStorage(self.qr_dir, run_id)
             metrics_list = []
+            main_keys: List[str] = []
             if storage.metrics_path.exists():
                 try:
                     for line in storage.metrics_path.read_text(encoding="utf-8").splitlines():
                         if line.strip():
-                            metrics_list.append(json.loads(line))
+                            m_obj = json.loads(line)
+                            metrics_list.append(m_obj)
+                            if "main" in m_obj:
+                                m_val = m_obj["main"]
+                                if isinstance(m_val, list):
+                                    for k in m_val:
+                                        if k and k not in main_keys:
+                                            main_keys.append(str(k))
+                                elif isinstance(m_val, str) and m_val not in main_keys:
+                                    main_keys.append(str(m_val))
                 except Exception:
                     pass
-            self._send_json({"metrics": metrics_list})
+            self._send_json({"metrics": metrics_list, "main_keys": main_keys})
             return
 
         # 6. API: Run git diff
