@@ -1199,20 +1199,22 @@
     }
     .progress-track {
       width: 100%;
-      height: 10px;
-      background: #0B0F17;
-      border-radius: 6px;
+      height: 16px;
+      background: #090D16;
+      border-radius: 2px;
       overflow: hidden;
       position: relative;
-      border: 1px solid rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6);
     }
     .progress-fill {
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, #06B6D4, #3B82F6, #10B981);
-      border-radius: 6px;
-      transition: width 0.3s ease;
+      background: linear-gradient(90deg, #06B6D4 0%, #3B82F6 60%, #10B981 100%);
+      border-radius: 2px;
+      transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
       position: relative;
+      box-shadow: 0 0 10px rgba(6, 182, 212, 0.4);
     }
     .progress-fill.active-shimmer::after {
       content: '';
@@ -1982,6 +1984,19 @@
         </div>
       </div>
 
+      <!-- Cockpit Quick Metrics Inspection Card -->
+      <div id="cockpit-quick-metrics-card" style="display:none; background:var(--bg-card); border:1px solid rgba(56, 189, 248, 0.3); border-radius:6px; padding:10px 14px; margin-bottom:12px; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span class="badge" style="font-size:10px; background:rgba(6,182,212,0.15); color:var(--color-cyan); border:1px solid rgba(6,182,212,0.3); font-weight:700;">FINAL METRICS</span>
+          <div id="cockpit-quick-metrics-pills" style="display:flex; gap:8px; flex-wrap:wrap; font-family:var(--font-mono); font-size:12px;"></div>
+        </div>
+        <div>
+          <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 10px; color:var(--color-cyan); display:inline-flex; align-items:center; gap:4px;" onclick="viewCockpitRunInHub()">
+            <span>Inspect Full Curves in Hub &rarr;</span>
+          </button>
+        </div>
+      </div>
+
       <!-- Real-Time Terminal Console -->
       <div class="cockpit-terminal-wrapper">
         <div class="terminal-top-bar">
@@ -2258,6 +2273,7 @@
     // Dedicated Launch Studio & Cockpit State Store
     let currentMainView = 'hub';
     let studioActiveRunId = null;
+    let studioStatus = 'idle';
     let studioSseSource = null;
     let studioTimerInterval = null;
     let studioStartTime = null;
@@ -4826,8 +4842,34 @@
       setTimeout(() => { triggerRerunModal(); }, 200);
     }
 
+    function updateStudioLaunchButtonState() {
+      const launchBtn = document.getElementById('btn-studio-launch');
+      if (!launchBtn) return;
+      if (studioActiveRunId && studioStatus === 'running') {
+        launchBtn.disabled = true;
+        launchBtn.style.opacity = '0.75';
+        launchBtn.style.cursor = 'not-allowed';
+        launchBtn.innerHTML = `<span class="pulse-dot" style="background:var(--color-emerald);"></span><span>Experiment In Progress (${escapeHtml(studioActiveRunId)})</span>`;
+      } else {
+        launchBtn.disabled = false;
+        launchBtn.style.opacity = '1';
+        launchBtn.style.cursor = 'pointer';
+        launchBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Launch Experiment</span>';
+      }
+    }
+
     // Launch action from Studio
     async function submitStudioLaunch() {
+      // 1. Prevent concurrent runs if an experiment is actively executing in cockpit
+      if (studioActiveRunId && studioStatus === 'running') {
+        const proceed = confirm(`An experiment (${studioActiveRunId}) is currently RUNNING.\n\nLaunching another run now will execute concurrently in the background and may compete for GPU/CPU resources.\n\nDo you want to ABORT the running experiment first before launching? Click OK to abort and launch new run, or Cancel to keep current run.`);
+        if (proceed) {
+          await abortStudioActiveRun();
+        } else {
+          return;
+        }
+      }
+
       const cmd = document.getElementById('studio-cmd-input').value.trim();
       if (!cmd) {
         alert('Please specify an execution command to launch.');
@@ -4837,8 +4879,9 @@
       const notes = document.getElementById('studio-notes-input').value.trim();
 
       const launchBtn = document.getElementById('btn-studio-launch');
+      if (launchBtn.disabled) return;
       launchBtn.disabled = true;
-      launchBtn.innerHTML = '<span class="pulse-dot" style="background:var(--color-cyan);"></span><span>Initializing Subprocess...</span>';
+      launchBtn.innerHTML = '<span class="pulse-dot" style="background:var(--color-cyan);"></span><span>Launching Subprocess...</span>';
 
       try {
         const res = await fetch('/api/runs/launch', {
@@ -4847,18 +4890,16 @@
           body: JSON.stringify({ command: cmd, tags, notes })
         });
         const data = await res.json();
-        launchBtn.disabled = false;
-        launchBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Launch Experiment</span>';
 
         if (res.ok && data.run_id) {
           initStudioExecutionCockpit(data.run_id);
           refreshRunsList();
         } else {
+          updateStudioLaunchButtonState();
           alert('Error launching experiment: ' + (data.error || 'Unknown error'));
         }
       } catch (e) {
-        launchBtn.disabled = false;
-        launchBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Launch Experiment</span>';
+        updateStudioLaunchButtonState();
         alert('Network error launching run: ' + e);
       }
     }
@@ -4866,6 +4907,8 @@
     // Initialize Cockpit UI for active run
     function initStudioExecutionCockpit(runId) {
       studioActiveRunId = runId;
+      studioStatus = 'running';
+      updateStudioLaunchButtonState();
       studioStartTime = Date.now();
       studioRawLogs = '';
       studioMetricsHistory = {
@@ -4873,6 +4916,10 @@
         metric2: { name: 'Accuracy', values: [] },
         metric3: { name: 'Step', values: [] }
       };
+
+      // Hide previous quick metrics card
+      const qmCard = document.getElementById('cockpit-quick-metrics-card');
+      if (qmCard) qmCard.style.display = 'none';
 
       // Header
       document.getElementById('cockpit-run-id-text').textContent = runId;
@@ -5003,6 +5050,21 @@
       if (document.getElementById('cockpit-auto-scroll').checked) {
         pane.scrollTop = pane.scrollHeight;
       }
+
+      // Live fallback extraction of metrics from stdout lines
+      try {
+        const lossMatch = text.match(/(?:val_)?loss[:\s=]+([0-9.]+)/i);
+        const accMatch = text.match(/(?:val_)?(?:acc|accuracy|f1|score)[:\s=]+([0-9.]+)/i);
+        const stepMatch = text.match(/(?:Step|step|iter)[:\s=]+(\d+)/);
+
+        if (lossMatch || accMatch || stepMatch) {
+          const dummyMetric = {};
+          if (lossMatch) dummyMetric.loss = parseFloat(lossMatch[1]);
+          if (accMatch) dummyMetric.accuracy = parseFloat(accMatch[1]);
+          if (stepMatch) dummyMetric.step = parseInt(stepMatch[1], 10);
+          handleStudioMetricPoint(dummyMetric);
+        }
+      } catch (err) {}
     }
 
     function parseStudioProgressFromLine(line) {
@@ -5102,6 +5164,99 @@
       `;
     }
 
+    async function loadStudioCompletedMetrics(runId) {
+      if (!runId) return;
+      try {
+        const res = await fetch(`/api/runs/${runId}/metrics`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const metrics = data.metrics || [];
+        if (metrics.length === 0) return;
+
+        const lossPts = [];
+        const accPts = [];
+        let latestLoss = null, minLoss = Infinity, maxLoss = -Infinity;
+        let latestAcc = null, minAcc = Infinity, maxAcc = -Infinity;
+        let latestStep = 0;
+        let accKeyName = 'Accuracy';
+
+        metrics.forEach(m => {
+          if (m.step !== undefined) latestStep = m.step;
+          for (let k in m) {
+            const kl = k.toLowerCase();
+            if (['step', 'epoch', 'timestamp', 'tag', 'phase', 'split', 'main'].includes(kl)) continue;
+            const val = m[k];
+            if (typeof val !== 'number') continue;
+            if (kl.includes('loss')) {
+              latestLoss = val;
+              minLoss = Math.min(minLoss, val);
+              maxLoss = Math.max(maxLoss, val);
+              lossPts.push(val);
+            } else if (kl.includes('acc') || kl.includes('f1') || kl.includes('score')) {
+              latestAcc = val;
+              accKeyName = k;
+              minAcc = Math.min(minAcc, val);
+              maxAcc = Math.max(maxAcc, val);
+              accPts.push(val);
+            }
+          }
+        });
+
+        if (latestLoss !== null) {
+          document.getElementById('spark-loss-val').textContent = latestLoss.toFixed(4);
+          document.getElementById('spark-loss-delta').textContent = `min: ${minLoss.toFixed(4)} | max: ${maxLoss.toFixed(4)}`;
+          renderSparklineSvg('spark-loss-svg', lossPts, '#06B6D4');
+        }
+        if (latestAcc !== null) {
+          const tEl = document.getElementById('spark-metric2-title');
+          if (tEl) tEl.textContent = accKeyName;
+          document.getElementById('spark-metric2-val').textContent = latestAcc.toFixed(4);
+          document.getElementById('spark-metric2-delta').textContent = `min: ${minAcc.toFixed(4)} | max: ${maxAcc.toFixed(4)}`;
+          renderSparklineSvg('spark-metric2-svg', accPts, '#10B981');
+        }
+        if (latestStep > 0) {
+          document.getElementById('spark-metric3-val').textContent = String(latestStep);
+          document.getElementById('spark-metric3-delta').textContent = `step: ${latestStep}`;
+        }
+
+        // Render Quick Metrics Summary Card
+        const pillsContainer = document.getElementById('cockpit-quick-metrics-pills');
+        const cardEl = document.getElementById('cockpit-quick-metrics-card');
+        if (pillsContainer && cardEl) {
+          pillsContainer.innerHTML = '';
+          const lastRow = metrics[metrics.length - 1] || {};
+          const shownKeys = new Set();
+          for (let k in lastRow) {
+            if (['step', 'epoch', 'timestamp', 'main'].includes(k)) continue;
+            const v = lastRow[k];
+            if (typeof v === 'number') {
+              shownKeys.add(k);
+              const pill = document.createElement('span');
+              pill.style.cssText = 'background:var(--bg-surface); padding:2px 8px; border-radius:4px; border:1px solid var(--border-card); color:var(--text-main);';
+              pill.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(k)}:</span> <strong style="color:var(--color-cyan);">${v.toFixed(4)}</strong>`;
+              pillsContainer.appendChild(pill);
+            }
+          }
+          const evalRows = metrics.filter(r => r.tag === 'eval' || r.tag === 'test');
+          if (evalRows.length > 0) {
+            const lastEval = evalRows[evalRows.length - 1];
+            for (let k in lastEval) {
+              if (['step', 'epoch', 'timestamp', 'tag', 'main'].includes(k)) continue;
+              if (!shownKeys.has(k) && typeof lastEval[k] === 'number') {
+                const pill = document.createElement('span');
+                pill.style.cssText = 'background:rgba(6,182,212,0.1); padding:2px 8px; border-radius:4px; border:1px solid rgba(6,182,212,0.3); color:var(--color-cyan);';
+                pill.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(k)}:</span> <strong>${lastEval[k].toFixed(4)}</strong>`;
+                pillsContainer.appendChild(pill);
+              }
+            }
+          }
+          cardEl.style.display = 'flex';
+        }
+      } catch (e) {
+        console.error("Failed to load completed metrics for cockpit:", e);
+      }
+    }
+
     function finishStudioExecution(runId, status, exitCode) {
       clearInterval(studioTimerInterval);
       if (studioSseSource) {
@@ -5109,6 +5264,9 @@
       }
 
       setStudioStatus(status);
+      studioStatus = status;
+      updateStudioLaunchButtonState();
+
       document.getElementById('cockpit-terminal-pulse').style.display = 'none';
       document.getElementById('btn-cockpit-abort').style.display = 'none';
       document.getElementById('btn-cockpit-view-hub').style.display = 'inline-flex';
@@ -5121,6 +5279,9 @@
       } else {
         appendStudioTerminal(`\n\n[Runprint ProcessSupervisor] Experiment ${runId} terminated with status: ${status.toUpperCase()} (exit code ${exitCode}).\n`);
       }
+
+      // Load all logged metrics from disk and populate sparklines & quick inspection bar
+      loadStudioCompletedMetrics(runId);
 
       // Audio and Desktop Notification
       playRunCompletionSound(status === 'completed');
