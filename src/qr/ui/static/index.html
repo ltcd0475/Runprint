@@ -1199,22 +1199,22 @@
     }
     .progress-track {
       width: 100%;
-      height: 16px;
-      background: #090D16;
-      border-radius: 2px;
+      height: 20px;
+      background: #080D17;
+      border-radius: 3px;
       overflow: hidden;
       position: relative;
-      border: 1px solid rgba(56, 189, 248, 0.25);
-      box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.75);
     }
     .progress-fill {
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, #06B6D4 0%, #3B82F6 60%, #10B981 100%);
+      background: linear-gradient(90deg, #06B6D4 0%, #3B82F6 50%, #10B981 100%);
       border-radius: 2px;
-      transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      transition: width 0.25s cubic-bezier(0.4, 0, 0.2, 1);
       position: relative;
-      box-shadow: 0 0 10px rgba(6, 182, 212, 0.4);
+      box-shadow: 0 0 12px rgba(6, 182, 212, 0.5);
     }
     .progress-fill.active-shimmer::after {
       content: '';
@@ -1482,6 +1482,22 @@
         <!-- Run Tags Row directly under ID -->
         <div id="detail-tags-row" style="display:flex; gap:6px; flex-wrap:wrap; min-height:22px; align-items:center;">
           <!-- Rendered dynamically -->
+        </div>
+
+        <!-- Run Timing & Timestamp Meta Row -->
+        <div id="detail-timing-row" style="display:flex; align-items:center; gap:16px; font-size:12px; color:var(--text-secondary); flex-wrap:wrap; margin-top:2px;">
+          <div style="display:inline-flex; align-items:center; gap:5px;">
+            <span style="color:var(--text-muted);">Started:</span>
+            <strong id="detail-started-time" style="color:var(--text-main); font-family:var(--font-mono);">-</strong>
+          </div>
+          <div style="display:inline-flex; align-items:center; gap:5px;">
+            <span style="color:var(--text-muted);">Duration:</span>
+            <strong id="detail-duration-time" style="color:var(--color-cyan); font-family:var(--font-mono);">-</strong>
+          </div>
+          <div style="display:inline-flex; align-items:center; gap:5px;" id="detail-finished-box">
+            <span style="color:var(--text-muted);">Finished:</span>
+            <strong id="detail-finished-time" style="color:var(--text-main); font-family:var(--font-mono);">-</strong>
+          </div>
         </div>
 
         <!-- Command Summary Strip with 1-click jump to Command Tab -->
@@ -1926,6 +1942,10 @@
           </div>
           <span class="status-badge" id="cockpit-status-badge" style="background:#1F2937; color:#9CA3AF;">IDLE</span>
           <span class="badge" id="cockpit-pid-badge" style="display:none; background:var(--bg-surface); border:1px solid var(--border-card); font-family:var(--font-mono); font-size:11px;">PID: --</span>
+          <span id="cockpit-started-at-text" style="display:none; font-size:11px; color:var(--text-muted); font-family:var(--font-mono); align-items:center; gap:4px;">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.6;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span id="cockpit-started-at-val">-</span>
+          </span>
         </div>
         <div style="display:flex; align-items:center; gap:14px;">
           <div class="cockpit-timer" id="cockpit-timer-text">00:00:00</div>
@@ -2286,6 +2306,10 @@
       metric2: { name: 'Metric', values: [] },
       metric3: { name: 'Step', values: [] }
     };
+    let studioExpectedTotalEpochs = null;
+    let studioExpectedTotalSteps = null;
+    let studioCurrentStep = 0;
+    let studioCurrentEpoch = 0;
 
     // Metrics Explorer & Multi-Series Chart State Store
     let currentMetricsData = [];
@@ -2599,7 +2623,11 @@
                   <button class="cmd-quick-copy" onclick="copyQuickCmd('${escapeHtml(r.command || '')}', event)" title="Copy Command">&#x2398;</button>
                 </div>
                 <div class="run-card-meta">
-                  <span>${timeAgo(r.started_at)}</span>
+                  <span title="${formatDateTime(r.started_at)}" style="display:inline-flex; align-items:center; gap:4px; font-family:var(--font-mono); font-size:11px; color:var(--text-secondary);">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.6;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    <span>${formatDateTime(r.started_at)}</span>
+                    <span style="color:var(--text-muted); font-size:10px;">(${timeAgo(r.started_at)})</span>
+                  </span>
                   <span class="status-badge status-${r.status}">
                     ${r.status === 'running' ? '<span class="pulse-dot"></span>' : ''}
                     ${r.status}
@@ -2654,7 +2682,11 @@
             <button class="cmd-quick-copy" onclick="copyQuickCmd('${escapeHtml(r.command || '')}', event)" title="Copy Command">&#x2398;</button>
           </div>
           <div class="run-card-meta">
-            <span>${timeAgo(r.started_at)}</span>
+            <span title="${formatDateTime(r.started_at)}" style="display:inline-flex; align-items:center; gap:4px; font-family:var(--font-mono); font-size:11px; color:var(--text-secondary);">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.6;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <span>${formatDateTime(r.started_at)}</span>
+              <span style="color:var(--text-muted); font-size:10px;">(${timeAgo(r.started_at)})</span>
+            </span>
             <span class="status-badge status-${r.status}">
               ${r.status === 'running' ? '<span class="pulse-dot"></span>' : ''}
               ${r.status}
@@ -2712,6 +2744,40 @@
             });
           } else {
             tagsRow.innerHTML = '<span style="font-size:11px; color:var(--text-muted); font-style:italic;">No run tags</span>';
+          }
+        }
+
+        // Render Detail Header Timings (Started, Duration, Finished)
+        const ts = (data.manifest && data.manifest.timestamps) ? data.manifest.timestamps : {};
+        const startedIso = ts.started_at || data.manifest.started_at;
+        const finishedIso = ts.finished_at || data.manifest.finished_at;
+        const durationSec = (ts.duration_seconds !== undefined && ts.duration_seconds !== null)
+          ? ts.duration_seconds
+          : data.manifest.duration_seconds;
+
+        const startEl = document.getElementById('detail-started-time');
+        if (startEl) {
+          startEl.textContent = startedIso ? `${formatDateTime(startedIso)} (${timeAgo(startedIso)})` : '-';
+          startEl.title = startedIso || '';
+        }
+
+        const durEl = document.getElementById('detail-duration-time');
+        if (durEl) {
+          durEl.textContent = (durationSec !== undefined && durationSec !== null)
+            ? `${Number(durationSec).toFixed(2)}s`
+            : (data.manifest.status === 'running' ? 'Running...' : '-');
+        }
+
+        const finBox = document.getElementById('detail-finished-box');
+        const finEl = document.getElementById('detail-finished-time');
+        if (finEl) {
+          if (finishedIso) {
+            if (finBox) finBox.style.display = 'inline-flex';
+            finEl.textContent = `${formatDateTime(finishedIso)} (${timeAgo(finishedIso)})`;
+            finEl.title = finishedIso;
+          } else {
+            if (finBox) finBox.style.display = (data.manifest.status === 'running') ? 'none' : 'inline-flex';
+            finEl.textContent = (data.manifest.status === 'running') ? 'In Progress' : '-';
           }
         }
 
@@ -3978,7 +4044,9 @@
         tr.innerHTML = `
           <td><strong style="color:var(--color-cyan); font-family:var(--font-mono); cursor:pointer;" onclick="selectRun('${sr.run_id}')">${sr.run_id}</strong></td>
           <td><code>${commitShort}${dirtyStr}</code></td>
-          <td style="font-size:12px; color:var(--text-secondary);">${timeAgo(sr.started_at)}</td>
+          <td style="font-size:11px; font-family:var(--font-mono); color:var(--text-secondary);" title="${formatDateTime(sr.started_at)}">
+            ${formatDateTime(sr.started_at)} <span style="color:var(--text-muted); font-size:10px;">(${timeAgo(sr.started_at)})</span>
+          </td>
           <td>${durStr}</td>
           <td><span class="status-badge status-${sr.status}">${sr.status}</span></td>
           <td><span class="score-badge score-med">${scoreVal}</span></td>
@@ -4537,6 +4605,20 @@
       alert('Copied to clipboard!');
     }
 
+    function formatDateTime(isoDate) {
+      if (!isoDate) return '-';
+      const d = new Date(isoDate);
+      if (isNaN(d.getTime())) return String(isoDate);
+      const pad = n => String(n).padStart(2, '0');
+      const YYYY = d.getFullYear();
+      const MM = pad(d.getMonth() + 1);
+      const DD = pad(d.getDate());
+      const HH = pad(d.getHours());
+      const mm = pad(d.getMinutes());
+      const ss = pad(d.getSeconds());
+      return `${YYYY}-${MM}-${DD} ${HH}:${mm}:${ss}`;
+    }
+
     function timeAgo(isoDate) {
       if (!isoDate) return '-';
       const seconds = Math.floor((new Date() - new Date(isoDate)) / 1000);
@@ -4926,6 +5008,40 @@
       document.getElementById('btn-copy-cockpit-id').style.display = 'inline-flex';
       setStudioStatus('running');
 
+      // Display Cockpit Started At Datetime
+      const startedAtEl = document.getElementById('cockpit-started-at-text');
+      const startedAtVal = document.getElementById('cockpit-started-at-val');
+      if (startedAtEl && startedAtVal) {
+        const nowIso = new Date().toISOString();
+        startedAtVal.textContent = `Started: ${formatDateTime(nowIso)}`;
+        startedAtEl.title = nowIso;
+        startedAtEl.style.display = 'inline-flex';
+      }
+
+      // Extract expected epochs and steps from current launch command or AST inputs
+      const currentCmd = document.getElementById('studio-cmd-input') ? document.getElementById('studio-cmd-input').value : '';
+      studioExpectedTotalEpochs = null;
+      studioExpectedTotalSteps = null;
+      studioCurrentStep = 0;
+      studioCurrentEpoch = 0;
+
+      const epMatch = currentCmd.match(/(?:--epochs|-e|--num_epochs|--max_epochs)\s*(=|\s+)\s*(\d+)/i);
+      if (epMatch) {
+        studioExpectedTotalEpochs = parseInt(epMatch[2], 10);
+      }
+      const stMatch = currentCmd.match(/(?:--steps|-n|--num_steps|--max_steps)\s*(=|\s+)\s*(\d+)/i);
+      if (stMatch) {
+        studioExpectedTotalSteps = parseInt(stMatch[2], 10);
+      }
+
+      // Fallback check in AST input fields
+      if (!studioExpectedTotalEpochs) {
+        const epInp = document.querySelector('.studio-ast-param-input[data-flag="--epochs"], .studio-ast-param-input[data-flag="-e"]');
+        if (epInp && epInp.value && !isNaN(parseInt(epInp.value, 10))) {
+          studioExpectedTotalEpochs = parseInt(epInp.value, 10);
+        }
+      }
+
       // Badges & Buttons
       document.getElementById('btn-cockpit-abort').style.display = 'inline-flex';
       document.getElementById('btn-cockpit-view-hub').style.display = 'none';
@@ -5068,6 +5184,8 @@
     }
 
     function parseStudioProgressFromLine(line) {
+      if (!line) return;
+
       // 1. Check tqdm regex: 45%|████▍     | 450/1000 [01:23<01:42,  5.38it/s]
       const tqdmMatch = line.match(/(\d+)%\|.*?\|\s*(\d+)\/(\d+)\s*\[([0-9:]+)<([0-9:]+)(?:,\s*([0-9.]+\s*it\/s))?/);
       if (tqdmMatch) {
@@ -5076,35 +5194,151 @@
         const totStep = tqdmMatch[3];
         const eta = tqdmMatch[5];
         const spd = tqdmMatch[6] || '';
+        studioCurrentStep = parseInt(curStep, 10);
+        studioExpectedTotalSteps = parseInt(totStep, 10);
         updateStudioProgress(pct, `Progress: Step ${curStep} / ${totStep}`, eta, spd);
         return;
       }
 
-      // 2. Check Epoch regex: Epoch 3/10 or Epoch: 3 of 10
-      const epochMatch = line.match(/(?:Epoch|epoch)\s*[:]?\s*(\d+)\s*(?:\/|of)\s*(\d+)/);
-      if (epochMatch) {
-        const curEp = parseInt(epochMatch[1], 10);
-        const totEp = parseInt(epochMatch[2], 10);
-        const pct = Math.round((curEp / totEp) * 100);
+      // 2. Check Epoch ratio regex: Epoch 3/10 or Epoch: 3 of 10
+      const epochRatioMatch = line.match(/(?:Epoch|epoch)\s*[:]?\s*(\d+)\s*(?:\/|of)\s*(\d+)/i);
+      if (epochRatioMatch) {
+        const curEp = parseInt(epochRatioMatch[1], 10);
+        const totEp = parseInt(epochRatioMatch[2], 10);
+        studioCurrentEpoch = curEp;
+        studioExpectedTotalEpochs = totEp;
+        const pct = Math.min(99, Math.round((curEp / totEp) * 100));
         const elapsedSec = studioStartTime ? Math.floor((Date.now() - studioStartTime) / 1000) : 0;
         let etaStr = '--';
         if (curEp > 0 && curEp < totEp && elapsedSec > 0) {
           const remSec = Math.round((elapsedSec / curEp) * (totEp - curEp));
           const m = Math.floor(remSec / 60);
           const s = remSec % 60;
-          etaStr = `~${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+          etaStr = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
         }
         updateStudioProgress(pct, `Epoch ${curEp} / ${totEp}`, etaStr, '');
+        return;
+      }
+
+      // 3. Check simple Epoch indicator: --- Epoch 0 --- or Epoch 1:
+      const epochSimpleMatch = line.match(/(?:---|\[)?\s*(?:Epoch|epoch)\s*[:#]?\s*(\d+)/i);
+      if (epochSimpleMatch) {
+        let epNum = parseInt(epochSimpleMatch[1], 10);
+        // Normalize 0-based epochs to 1-based display
+        if (epNum === 0 || (studioExpectedTotalEpochs && epNum < studioExpectedTotalEpochs)) {
+          epNum = epNum + 1;
+        }
+        studioCurrentEpoch = epNum;
+        if (studioExpectedTotalEpochs && studioExpectedTotalEpochs > 0) {
+          const pct = Math.min(99, Math.round((epNum / studioExpectedTotalEpochs) * 100));
+          const elapsedSec = studioStartTime ? Math.floor((Date.now() - studioStartTime) / 1000) : 0;
+          let etaStr = '--';
+          if (epNum > 0 && epNum < studioExpectedTotalEpochs && elapsedSec > 0) {
+            const remSec = Math.round((elapsedSec / epNum) * (studioExpectedTotalEpochs - epNum));
+            const m = Math.floor(remSec / 60);
+            const s = remSec % 60;
+            etaStr = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+          }
+          updateStudioProgress(pct, `Epoch ${epNum} / ${studioExpectedTotalEpochs}`, etaStr, '');
+          return;
+        }
+      }
+
+      // 4. Check step ratio regex: Step 40/100
+      const stepRatioMatch = line.match(/(?:Step|step|iter)\s*[:]?\s*(\d+)\s*(?:\/|of)\s*(\d+)/i);
+      if (stepRatioMatch) {
+        const curSt = parseInt(stepRatioMatch[1], 10);
+        const totSt = parseInt(stepRatioMatch[2], 10);
+        studioCurrentStep = curSt;
+        studioExpectedTotalSteps = totSt;
+        const pct = Math.min(99, Math.round((curSt / totSt) * 100));
+        const elapsedSec = studioStartTime ? Math.floor((Date.now() - studioStartTime) / 1000) : 0;
+        let etaStr = '--';
+        let spd = '';
+        if (curSt > 0 && curSt < totSt && elapsedSec > 0) {
+          const remSec = Math.round((elapsedSec / curSt) * (totSt - curSt));
+          const m = Math.floor(remSec / 60);
+          const s = remSec % 60;
+          etaStr = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+          spd = `${(curSt / elapsedSec).toFixed(1)} it/s`;
+        }
+        updateStudioProgress(pct, `Step ${curSt} / ${totSt}`, etaStr, spd);
+        return;
+      }
+
+      // 5. Check tagged step regex: [train] Step 3 or [eval] Step 4
+      const taggedStepMatch = line.match(/\[(train|val|eval|test)\]\s*(?:Step|step)\s*(\d+)/i);
+      if (taggedStepMatch) {
+        const tag = taggedStepMatch[1];
+        const stepNum = parseInt(taggedStepMatch[2], 10);
+        studioCurrentStep = stepNum;
+        let stageText = `[${tag}] Step ${stepNum}`;
+        if (studioExpectedTotalSteps) {
+          const pct = Math.min(99, Math.round((stepNum / studioExpectedTotalSteps) * 100));
+          updateStudioProgress(pct, `${stageText} / ${studioExpectedTotalSteps}`, '', '');
+        } else if (studioExpectedTotalEpochs && studioCurrentEpoch > 0) {
+          const pct = Math.min(99, Math.round((studioCurrentEpoch / studioExpectedTotalEpochs) * 100));
+          updateStudioProgress(pct, `Epoch ${studioCurrentEpoch}/${studioExpectedTotalEpochs} • ${stageText}`, '', '');
+        } else {
+          updateStudioProgress(Math.min(90, 15 + stepNum * 4), stageText, '', '');
+        }
       }
     }
 
     function handleStudioMetricPoint(data) {
       if (!data || typeof data !== 'object') return;
 
-      // Check for epoch progress in metric
-      if (typeof data.epoch === 'number' && typeof data.total_epochs === 'number') {
-        const pct = Math.round((data.epoch / data.total_epochs) * 100);
-        updateStudioProgress(pct, `Epoch ${data.epoch} / ${data.total_epochs}`, '', '');
+      // Extract and normalize epoch & step
+      if (typeof data.epoch === 'number') {
+        const curEp = data.epoch >= 0 ? data.epoch + 1 : 1; // 1-based display
+        studioCurrentEpoch = curEp;
+        if (typeof data.total_epochs === 'number') {
+          studioExpectedTotalEpochs = data.total_epochs;
+        }
+      }
+      if (typeof data.step === 'number') {
+        studioCurrentStep = data.step;
+        if (typeof data.total_steps === 'number') {
+          studioExpectedTotalSteps = data.total_steps;
+        }
+      }
+
+      // Live progress calculation
+      let computedPct = null;
+      let stageText = '';
+      if (studioExpectedTotalSteps && studioExpectedTotalSteps > 0 && studioCurrentStep > 0) {
+        computedPct = Math.min(99, Math.round((studioCurrentStep / studioExpectedTotalSteps) * 100));
+        stageText = `Step ${studioCurrentStep} / ${studioExpectedTotalSteps}`;
+        if (studioExpectedTotalEpochs && studioCurrentEpoch > 0) {
+          stageText += ` (Epoch ${studioCurrentEpoch} / ${studioExpectedTotalEpochs})`;
+        }
+      } else if (studioExpectedTotalEpochs && studioExpectedTotalEpochs > 0 && studioCurrentEpoch > 0) {
+        computedPct = Math.min(99, Math.round((studioCurrentEpoch / studioExpectedTotalEpochs) * 100));
+        stageText = `Epoch ${studioCurrentEpoch} / ${studioExpectedTotalEpochs}`;
+        if (studioCurrentStep > 0) {
+          stageText += ` • Step ${studioCurrentStep}`;
+        }
+      } else if (studioCurrentStep > 0) {
+        stageText = `Running • Step ${studioCurrentStep}`;
+        computedPct = Math.min(90, Math.round(15 + Math.log10(studioCurrentStep + 1) * 35));
+      }
+
+      if (computedPct !== null) {
+        const elapsedSec = studioStartTime ? (Date.now() - studioStartTime) / 1000 : 0;
+        let etaStr = '--';
+        let speedStr = '';
+        if (computedPct > 0 && computedPct < 100 && elapsedSec > 1) {
+          const totalEstimatedSec = elapsedSec / (computedPct / 100);
+          const remainingSec = Math.max(0, Math.round(totalEstimatedSec - elapsedSec));
+          const m = Math.floor(remainingSec / 60);
+          const s = remainingSec % 60;
+          etaStr = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        }
+        if (elapsedSec > 0 && studioCurrentStep > 0) {
+          speedStr = `${(studioCurrentStep / elapsedSec).toFixed(1)} it/s`;
+        }
+        const tagPart = data.tag ? `[${data.tag}] ` : '';
+        updateStudioProgress(computedPct, `${tagPart}${stageText}`, etaStr, speedStr);
       }
 
       // 1. Loss tracking
