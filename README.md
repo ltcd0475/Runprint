@@ -11,6 +11,10 @@
 
 Runprint (`qr`) is a lightweight, framework-agnostic execution wrapper and reproducibility tracker for machine learning, deep learning, and computational science. It operates seamlessly both **outside your code** (as an invisible process supervisor via `qr run -- ...`) and **inside your code** (via an intuitive, IDE-friendly Python SDK).
 
+<img width="1190" height="827" alt="image" src="https://github.com/user-attachments/assets/bf395319-4e7c-46ca-badf-f47ad6a1633a" />
+
+
+
 All manifests, code diffs, logs, metrics, and environment locks are preserved in a clean `.qr/` directory inside your project. **Zero cloud accounts, zero telemetry, zero external database servers.**
 
 ```text
