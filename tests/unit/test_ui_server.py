@@ -221,6 +221,19 @@ def test_ui_server_rest_endpoints(tmp_path: Path):
             abort_data = json.loads(res.read().decode("utf-8"))
             assert abort_data["success"] is True
 
+        # 14. POST /api/sync
+        sync_req = urllib.request.Request(
+            f"{base_url}/api/sync",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(sync_req) as res:
+            assert res.status == 200
+            sync_data = json.loads(res.read().decode("utf-8"))
+            assert sync_data["status"] == "success"
+            assert "scanned_disk" in sync_data
+
     finally:
         server.shutdown()
         server.server_close()

@@ -378,6 +378,20 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/runs":
             index = RunIndex(self.qr_dir / "index.sqlite")
             index.reconcile_active_runs()
+
+            # Fast auto-sync: detect if runs on disk differ from SQLite count
+            runs_dir = self.qr_dir / "runs"
+            if runs_dir.is_dir():
+                try:
+                    disk_dirs = [d for d in runs_dir.iterdir() if d.is_dir() and (d / "manifest.json").is_file()]
+                    with index._get_connection() as conn:
+                        cur = conn.execute("SELECT COUNT(*) FROM runs")
+                        db_count = cur.fetchone()[0]
+                    if len(disk_dirs) != db_count:
+                        index.sync_with_filesystem(self.qr_dir, prune=True)
+                except Exception:
+                    pass
+
             tag_filter = query.get("tag", [None])[0]
             raw_runs = index.list_runs(limit=1000, tag=tag_filter, auto_reconcile=False)
 
@@ -1010,6 +1024,22 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
+
+        # 0. API: Sync SQLite cache with filesystem
+        if path == "/api/sync":
+            index = RunIndex(self.qr_dir / "index.sqlite")
+            report = index.sync_with_filesystem(self.qr_dir, prune=True)
+            self._send_json({
+                "status": "success",
+                "scanned_disk": report.scanned_disk,
+                "already_indexed": report.already_indexed,
+                "added": report.added,
+                "updated": report.updated,
+                "pruned": report.pruned,
+                "scored": report.scored,
+                "total_changes": report.total_changes,
+            })
+            return
 
         # 1. API: Launch new run
         if path == "/api/runs/launch":

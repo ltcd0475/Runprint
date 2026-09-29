@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`qr sync` Command & Cache Synchronization Engine**:
+  - High-performance incremental synchronization between `.qr/runs/` (Source of Truth) and `.qr/index.sqlite` (Query Cache).
+  - External run merging via `qr sync --from <path>` enabling seamless importing of runs from other machines, USB drives, or backups without overwriting project metadata or SQLite tables.
+  - Automatic dangling run pruning (`--prune/--no-prune`) when runs are deleted from disk.
+  - Automatic Restorability score calculation and backfilling for unindexed manifests.
+- **Zero-Friction Auto-Sync**:
+  - Automatically detects filesystem run additions/deletions on `qr list` and Web UI (`/api/runs`) requests and triggers fast incremental sync.
+  - Added `POST /api/sync` REST endpoint for programmatic and UI cache synchronization.
+
+---
+
 ## [0.1.9] - 2026-09-19 (Beta Release)
 
 ### Added

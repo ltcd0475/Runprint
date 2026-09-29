@@ -73,6 +73,7 @@ All manifests, code diffs, logs, metrics, and environment locks are preserved in
   - [`qr diff` — Side-by-Side Run Comparison](#6-qr-diff--side-by-side-run-comparison)
   - [`qr env` — Package Drift & Cache Management](#7-qr-env--package-drift--cache-management)
   - [`qr doctor` — Integrity Diagnostics & Auto-Repair](#8-qr-doctor--integrity-diagnostics--auto-repair)
+  - [`qr sync` — Cache Synchronization & Multi-Machine Merging](#9-qr-sync--cache-synchronization--multi-machine-merging)
 - [Core Architectural Concepts](#-core-architectural-concepts)
   - [Multi-Dimensional Execution Fingerprint & Provenance Audit](#1-multi-dimensional-execution-fingerprint--provenance-audit)
   - [Experiment Lineage DAG & Sister Runs](#2-experiment-lineage-dag--sister-runs)
@@ -592,6 +593,25 @@ qr doctor
 # Automatically repair orphaned runs and rebuild index
 qr doctor --fix
 ```
+
+---
+
+### 9. `qr sync` — Cache Synchronization & Multi-Machine Merging
+
+Synchronize SQLite index cache with experiment runs on disk, import runs from external machines or backups, and prune dangling records:
+
+```bash
+# Incrementally sync unindexed runs from .qr/runs into SQLite
+qr sync
+
+# Copy and merge runs from an external directory (USB drive, another machine, or backup)
+qr sync --from /path/to/other/project/.qr/runs
+
+# Sync without pruning deleted runs
+qr sync --no-prune
+```
+
+*Note: Runprint also applies **Zero-Friction Auto-Sync** automatically whenever `qr list` is invoked or the Web UI Hub is refreshed if filesystem runs differ from the SQLite index.*
 
 ---
 

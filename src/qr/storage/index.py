@@ -7,10 +7,27 @@ Manifest files remain the source of truth; the index can be fully rebuilt.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from qr.manifest import RunManifest
+
+
+@dataclass
+class SyncReport:
+    """Summary of changes applied during a filesystem sync."""
+    scanned_disk: int = 0
+    already_indexed: int = 0
+    added: List[str] = field(default_factory=list)
+    updated: List[str] = field(default_factory=list)
+    pruned: List[str] = field(default_factory=list)
+    scored: int = 0
+
+    @property
+    def total_changes(self) -> int:
+        return len(self.added) + len(self.updated) + len(self.pruned) + self.scored
 
 
 class RunIndex:
@@ -279,6 +296,130 @@ class RunIndex:
         with self._get_connection() as conn:
             conn.execute("DELETE FROM runs WHERE run_id = ?", (run_id,))
             conn.commit()
+
+    def sync_with_filesystem(self, qr_dir: Path, prune: bool = True) -> SyncReport:
+        """
+        Incrementally synchronize SQLite index cache with experiment runs on disk (.qr/runs).
+        Detects new runs, updates missing metadata/scores, and prunes deleted runs.
+        """
+        from qr.scoring import calculate_restorability_score
+        from qr.storage.local import RunStorage
+
+        report = SyncReport()
+        runs_dir = qr_dir / "runs"
+        disk_runs_map: Dict[str, Path] = {}
+
+        if runs_dir.is_dir():
+            for child in runs_dir.iterdir():
+                if child.is_dir():
+                    mf_file = child / "manifest.json"
+                    if mf_file.is_file():
+                        disk_runs_map[child.name] = mf_file
+
+        report.scanned_disk = len(disk_runs_map)
+
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT run_id, restorability_score FROM runs")
+            db_runs = {row["run_id"]: row["restorability_score"] for row in cursor.fetchall()}
+
+        disk_ids = set(disk_runs_map.keys())
+        db_ids = set(db_runs.keys())
+
+        added_ids = sorted(disk_ids - db_ids)
+        dangling_ids = sorted(db_ids - disk_ids)
+        existing_ids = sorted(disk_ids & db_ids)
+
+        # 1. Process added runs
+        for r_id in added_ids:
+            mf_path = disk_runs_map[r_id]
+            try:
+                manifest = RunManifest.from_file(mf_path)
+                storage = RunStorage(qr_dir, r_id)
+                if manifest.restorability_score is None:
+                    try:
+                        rep = calculate_restorability_score(manifest, storage.run_dir)
+                        manifest.restorability_score = rep.score
+                        manifest.restorability_status = rep.status
+                        storage.save_manifest(manifest)
+                        report.scored += 1
+                    except Exception:
+                        pass
+                self.upsert_run(manifest)
+                report.added.append(r_id)
+            except Exception:
+                pass
+
+        # 2. Process existing runs (check for missing scores or updates)
+        for r_id in existing_ids:
+            score_in_db = db_runs.get(r_id)
+            if score_in_db is None:
+                mf_path = disk_runs_map[r_id]
+                try:
+                    manifest = RunManifest.from_file(mf_path)
+                    storage = RunStorage(qr_dir, r_id)
+                    if manifest.restorability_score is None:
+                        try:
+                            rep = calculate_restorability_score(manifest, storage.run_dir)
+                            manifest.restorability_score = rep.score
+                            manifest.restorability_status = rep.status
+                            storage.save_manifest(manifest)
+                            report.scored += 1
+                        except Exception:
+                            pass
+                    self.upsert_run(manifest)
+                    report.updated.append(r_id)
+                except Exception:
+                    report.already_indexed += 1
+            else:
+                report.already_indexed += 1
+
+        # 3. Prune dangling runs
+        if prune:
+            for r_id in dangling_ids:
+                self.delete_run(r_id)
+                report.pruned.append(r_id)
+
+        return report
+
+
+def resolve_runs_directory(source_path: Path) -> Optional[Path]:
+    """Find the runs folder within source_path (e.g. .qr/runs, runs, or direct folder)."""
+    if not source_path.exists():
+        return None
+    if (source_path / "runs").is_dir():
+        return source_path / "runs"
+    if (source_path / ".qr" / "runs").is_dir():
+        return source_path / ".qr" / "runs"
+    if source_path.is_dir():
+        for child in source_path.iterdir():
+            if child.is_dir() and (child / "manifest.json").is_file():
+                return source_path
+    return None
+
+
+def copy_runs_from_source(source_path: Path, target_qr_dir: Path) -> List[str]:
+    """
+    Safely copy run folders from an external source directory into target_qr_dir / runs.
+    Does not copy or overwrite target project.json or index.sqlite.
+    Returns list of newly copied run IDs.
+    """
+    source_runs_dir = resolve_runs_directory(source_path)
+    if not source_runs_dir or not source_runs_dir.is_dir():
+        return []
+
+    target_runs_dir = target_qr_dir / "runs"
+    target_runs_dir.mkdir(parents=True, exist_ok=True)
+
+    copied_run_ids: List[str] = []
+    for item in sorted(source_runs_dir.iterdir()):
+        if item.is_dir() and (item / "manifest.json").is_file():
+            run_id = item.name
+            dest_dir = target_runs_dir / run_id
+            if not dest_dir.exists():
+                shutil.copytree(str(item), str(dest_dir))
+                copied_run_ids.append(run_id)
+
+    return copied_run_ids
 
 
 def extract_entrypoint(command: List[str]) -> Optional[str]:

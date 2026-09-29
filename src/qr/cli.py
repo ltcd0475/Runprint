@@ -54,6 +54,7 @@ from qr.snapshot.runtime import capture_runtime_snapshot
 from qr.storage.index import (
     RunIndex,
     compute_execution_fingerprint,
+    copy_runs_from_source,
     extract_entrypoint,
 )
 from qr.storage.local import (
@@ -492,13 +493,20 @@ def list_runs(limit: int, tag: Optional[str]):
     db_path = qr_dir / "index.sqlite"
     index = RunIndex(db_path)
 
-    # If DB is empty, sync from storage
+    # Auto-sync check: if disk manifests differ from DB count, trigger incremental sync
+    runs_dir = qr_dir / "runs"
+    if runs_dir.is_dir():
+        try:
+            disk_dirs = [d for d in runs_dir.iterdir() if d.is_dir() and (d / "manifest.json").is_file()]
+            with index._get_connection() as conn:
+                cur = conn.execute("SELECT COUNT(*) FROM runs")
+                db_count = cur.fetchone()[0]
+            if len(disk_dirs) != db_count:
+                index.sync_with_filesystem(qr_dir, prune=True)
+        except Exception:
+            pass
+
     rows = index.list_runs(limit=limit, tag=tag)
-    if not rows and not tag:
-        manifests = RunStorage.list_all_runs(qr_dir)
-        if manifests:
-            index.rebuild_from_manifests(manifests)
-            rows = index.list_runs(limit=limit)
 
     if not rows:
         msg = f"[dim]No runs found{' matching tag: ' + tag if tag else ''}. Start with: qr run -- <command>[/dim]"
@@ -1003,6 +1011,80 @@ def doctor(fix: bool):
     console.print(table)
     if not fix and (orphaned_runs or len(indexed_rows) != len(runs) or missing_scores):
         console.print("\n[yellow]Run [bold]qr doctor --fix[/bold] to auto-repair these issues.[/yellow]")
+
+
+@main.command(name="sync")
+@click.option(
+    "--from",
+    "--source",
+    "source_path",
+    default=None,
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    help="Copy and merge runs from an external .qr/runs directory.",
+)
+@click.option(
+    "--prune/--no-prune",
+    default=True,
+    help="Remove database records for runs deleted from disk (default: True).",
+)
+@click.option(
+    "--quiet",
+    "-q",
+    is_flag=True,
+    default=False,
+    help="Suppress detailed summary output.",
+)
+def sync_cmd(source_path: Optional[Path], prune: bool, quiet: bool):
+    """Synchronize SQLite index cache with experiment runs on disk (.qr/runs)."""
+    project_root = find_project_root()
+    if not project_root:
+        console.print("[yellow]No QR project found. Run 'qr init' first.[/yellow]")
+        sys.exit(1)
+
+    qr_dir = get_qr_dir(project_root)
+    db_path = qr_dir / "index.sqlite"
+    index = RunIndex(db_path)
+
+    copied_ids: List[str] = []
+    if source_path:
+        copied_ids = copy_runs_from_source(source_path, qr_dir)
+        if not quiet and copied_ids:
+            console.print(f"[bold cyan]Imported {len(copied_ids)} run(s) from external source:[/bold cyan] {source_path}")
+
+    report = index.sync_with_filesystem(qr_dir, prune=prune)
+
+    if not quiet:
+        table = Table(title="[bold cyan]Runprint Cache Synchronization[/bold cyan]", border_style="dim")
+        table.add_column("Category", style="bold white")
+        table.add_column("Count", justify="right")
+        table.add_column("Details", style="dim")
+
+        table.add_row("Scanned on Disk", str(report.scanned_disk), f"Manifests in {qr_dir / 'runs'}")
+        table.add_row("Already Indexed", str(report.already_indexed), "Up to date in index.sqlite")
+
+        if copied_ids:
+            table.add_row("Imported (--from)", f"[cyan]{len(copied_ids)}[/cyan]", ", ".join(copied_ids[:5]) + ("..." if len(copied_ids) > 5 else ""))
+
+        if report.added:
+            table.add_row("Newly Indexed", f"[green]+{len(report.added)}[/green]", ", ".join(report.added[:5]) + ("..." if len(report.added) > 5 else ""))
+        else:
+            table.add_row("Newly Indexed", "[dim]0[/dim]", "No new runs discovered")
+
+        if report.updated:
+            table.add_row("Updated Metadata", f"[yellow]{len(report.updated)}[/yellow]", ", ".join(report.updated[:5]) + ("..." if len(report.updated) > 5 else ""))
+
+        if report.scored:
+            table.add_row("Scores Backfilled", f"[cyan]{report.scored}[/cyan]", "Restorability scores computed")
+
+        if report.pruned:
+            table.add_row("Pruned (Deleted)", f"[red]-{len(report.pruned)}[/red]", ", ".join(report.pruned[:5]) + ("..." if len(report.pruned) > 5 else ""))
+
+        console.print(table)
+
+        if report.total_changes == 0 and not copied_ids:
+            console.print("[dim green]All runs are already synchronized. Database is up to date.[/dim green]")
+        else:
+            console.print(f"[bold green]Sync complete: {report.scanned_disk} run(s) now indexed accurately.[/bold green]")
 
 
 @main.command()
