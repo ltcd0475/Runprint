@@ -174,6 +174,8 @@ def test_sync_rebuilds_wiped_sqlite():
         runner.invoke(main, ["sync"])
 
         # Wipe SQLite database file completely
+        import gc
+        gc.collect()
         sqlite_file = qr_dir / "index.sqlite"
         if sqlite_file.exists():
             sqlite_file.unlink()

@@ -49,18 +49,32 @@ def main():
         tag="train",
     )
 
-    # 3. Log Datasets with Tags
+    # 3. Log Datasets with Tags, Samples count, and Preview
     qr.log_dataset(
         name="synthetic_train_set",
         uri="data/train_v1",
         version="v1.0",
         tag="train",
+        samples=5000,
+        preview=[
+            {"id": 1, "label": "cat", "width": 224, "height": 224, "split": "train"},
+            {"id": 2, "label": "dog", "width": 224, "height": 224, "split": "train"},
+            {"id": 3, "label": "bird", "width": 224, "height": 224, "split": "train"},
+            {"id": 4, "label": "car", "width": 224, "height": 224, "split": "train"},
+            {"id": 5, "label": "plane", "width": 224, "height": 224, "split": "train"},
+        ],
     )
     qr.log_dataset(
         name="synthetic_eval_set",
         uri="data/val_v1",
         version="v1.0",
         tag="eval",
+        samples=1000,
+        preview=[
+            {"id": 5001, "label": "cat", "width": 224, "height": 224, "split": "eval"},
+            {"id": 5002, "label": "dog", "width": 224, "height": 224, "split": "eval"},
+            {"id": 5003, "label": "plane", "width": 224, "height": 224, "split": "eval"},
+        ],
     )
 
     global_step = 0

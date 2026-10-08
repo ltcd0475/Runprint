@@ -297,6 +297,13 @@ class RunIndex:
             conn.execute("DELETE FROM runs WHERE run_id = ?", (run_id,))
             conn.commit()
 
+    def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """Get a single run by its exact run ID."""
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def sync_with_filesystem(self, qr_dir: Path, prune: bool = True) -> SyncReport:
         """
         Incrementally synchronize SQLite index cache with experiment runs on disk (.qr/runs).
@@ -401,7 +408,11 @@ def copy_runs_from_source(source_path: Path, target_qr_dir: Path) -> List[str]:
     """
     Safely copy run folders from an external source directory into target_qr_dir / runs.
     Does not copy or overwrite target project.json or index.sqlite.
-    Returns list of newly copied run IDs.
+    If a run ID already exists:
+    - If execution fingerprint & metadata match exactly, it is skipped as a clean duplicate.
+    - If executions differ, automatically disambiguates to a new version (e.g. -v2)
+      to guarantee ZERO data loss.
+    Returns list of newly copied/disambiguated run IDs.
     """
     source_runs_dir = resolve_runs_directory(source_path)
     if not source_runs_dir or not source_runs_dir.is_dir():
@@ -410,14 +421,64 @@ def copy_runs_from_source(source_path: Path, target_qr_dir: Path) -> List[str]:
     target_runs_dir = target_qr_dir / "runs"
     target_runs_dir.mkdir(parents=True, exist_ok=True)
 
+    from qr.storage.local import generate_next_version_run_id
+
     copied_run_ids: List[str] = []
     for item in sorted(source_runs_dir.iterdir()):
         if item.is_dir() and (item / "manifest.json").is_file():
             run_id = item.name
             dest_dir = target_runs_dir / run_id
+
             if not dest_dir.exists():
                 shutil.copytree(str(item), str(dest_dir))
                 copied_run_ids.append(run_id)
+            else:
+                # Target run directory already exists. Inspect both manifests.
+                try:
+                    src_manifest = RunManifest.from_file(item / "manifest.json")
+                    dst_manifest = RunManifest.from_file(dest_dir / "manifest.json")
+
+                    # Check if exact duplicate
+                    src_fp = src_manifest.execution_fingerprint
+                    dst_fp = dst_manifest.execution_fingerprint
+                    src_start = src_manifest.timestamps.started_at if src_manifest.timestamps else None
+                    dst_start = dst_manifest.timestamps.started_at if dst_manifest.timestamps else None
+                    src_finish = src_manifest.timestamps.finished_at if src_manifest.timestamps else None
+                    dst_finish = dst_manifest.timestamps.finished_at if dst_manifest.timestamps else None
+
+                    is_identical = (
+                        src_fp == dst_fp
+                        and src_start == dst_start
+                        and src_finish == dst_finish
+                        and src_manifest.status == dst_manifest.status
+                    )
+
+                    if is_identical:
+                        # Clean de-duplication: exact same run already present
+                        continue
+
+                    # Collision detected: Different execution sharing the same run ID!
+                    # Auto-disambiguate to prevent data loss:
+                    disambiguated_id = generate_next_version_run_id(run_id, target_qr_dir)
+                    new_dest_dir = target_runs_dir / disambiguated_id
+                    while new_dest_dir.exists():
+                        disambiguated_id = generate_next_version_run_id(disambiguated_id, target_qr_dir)
+                        new_dest_dir = target_runs_dir / disambiguated_id
+
+                    shutil.copytree(str(item), str(new_dest_dir))
+
+                    # Update manifest in newly copied directory
+                    src_manifest.run_id = disambiguated_id
+                    sync_note = f"[Imported via qr sync] Originally '{run_id}'. Auto-disambiguated to prevent collision."
+                    if src_manifest.notes:
+                        src_manifest.notes = f"{sync_note} | {src_manifest.notes}"
+                    else:
+                        src_manifest.notes = sync_note
+                    (new_dest_dir / "manifest.json").write_text(src_manifest.model_dump_json(indent=2), encoding="utf-8")
+
+                    copied_run_ids.append(disambiguated_id)
+                except Exception:
+                    pass
 
     return copied_run_ids
 

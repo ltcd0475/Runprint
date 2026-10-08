@@ -20,11 +20,14 @@ from qr.sdk import (
     is_main_process,
     log,
     log_artifact,
+    log_classification_report,
     log_config,
+    log_confusion_matrix,
     log_dataset,
     log_metric,
     log_model_summary,
     log_note,
+    log_table,
     metric,
     metric_log,
     model_stats,
@@ -34,10 +37,18 @@ from qr.sdk import (
     params,
     run,
     seed,
+    table,
+    table_log,
     timer,
+    classification_report,
+    classification_report_log,
+    confusion_matrix,
+    confusion_matrix_log,
+    disable_argparse_autolog,
+    enable_argparse_autolog,
 )
 
-__version__ = "0.1.9"
+__version__ = "0.1.12"
 
 __all__ = [
     "__version__",
@@ -57,7 +68,10 @@ __all__ = [
     "log_artifact",
     "log_note",
     "log_model_summary",
-    # Shorthand aliases
+    "log_confusion_matrix",
+    "log_classification_report",
+    "log_table",
+    # Shorthand aliases without 'log_'
     "metric",
     "dataset",
     "metric_log",
@@ -73,5 +87,13 @@ __all__ = [
     "params",
     "model_summary",
     "model_stats",
+    "confusion_matrix",
+    "confusion_matrix_log",
+    "classification_report",
+    "classification_report_log",
+    "table",
+    "table_log",
+    "disable_argparse_autolog",
+    "enable_argparse_autolog",
 ]
 

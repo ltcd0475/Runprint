@@ -8,6 +8,7 @@ Commands: init, run, list, show, rerun, doctor, diff.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 from datetime import datetime, timezone
 import os
@@ -35,6 +36,7 @@ from rich.table import Table
 from rich.text import Text
 
 from qr import __version__
+from qr.bundle import create_reproducibility_bundle, unpack_reproducibility_bundle
 from qr.manifest import (
     ArtifactItem,
     DatasetInput,
@@ -42,12 +44,21 @@ from qr.manifest import (
     RunManifest,
     Timestamps,
 )
-from qr.project import find_project_root, get_qr_dir, init_project, is_project_initialized
+from qr.project import (
+    WorkspaceManager,
+    find_project_root,
+    find_workspace_child_projects,
+    find_workspace_projects,
+    get_qr_dir,
+    init_project,
+    is_project_initialized,
+)
 from qr.rerun import (
     cleanup_isolated_worktree,
     create_isolated_worktree,
     run_rerun_preflight,
 )
+from qr.snapshot.code_sniffer import CodeTreeSniffer
 from qr.snapshot.git import capture_git_snapshot
 from qr.snapshot.hardware import capture_hardware_snapshot
 from qr.snapshot.runtime import capture_runtime_snapshot
@@ -64,6 +75,7 @@ from qr.storage.local import (
     resolve_run_id,
 )
 from qr.subprocess_runner import run_command_with_tee
+from qr.time_machine import check_workspace_safety, fork_run_to_workspace
 
 console = Console()
 
@@ -238,12 +250,38 @@ def run(
     entrypoint_str = extract_entrypoint(cmd_list)
     script_file = (work_dir / entrypoint_str).resolve() if entrypoint_str else None
 
+    # Auto-sniff default arguments from Python script AST (argparse & click)
+    ast_defaults: Dict[str, Any] = {}
+    if script_file and script_file.is_file() and script_file.suffix == ".py":
+        try:
+            from qr.ui.inspector import inspect_script_ast
+            ast_params = inspect_script_ast(script_file)
+            for p in ast_params:
+                p_name = canonical_param_key(p.get("name", ""))
+                p_default = p.get("default")
+                if p_name and p_default is not None:
+                    ast_defaults[p_name] = p_default
+        except Exception:
+            pass
+
+    # Merge: CLI flags explicitly passed override code AST defaults
+    merged_params: Dict[str, Any] = {**ast_defaults, **detected_params}
+    param_sources: Dict[str, str] = {k: "ast" for k in ast_defaults}
+    for k in detected_params:
+        param_sources[k] = "cli"
+
+    param_overrides: Dict[str, Any] = {"_sources": param_sources}
+    for k, v in detected_params.items():
+        if k in ast_defaults and str(ast_defaults[k]) != str(v):
+            param_overrides[k] = {"cli_value": v, "code_value": ast_defaults[k]}
+
     if run_id_override:
         run_id = run_id_override
     elif parent:
         run_id = generate_next_version_run_id(parent, qr_dir)
     else:
-        run_id = generate_run_id()
+        pre_fp = hashlib.sha256((":".join(cmd_list) + json.dumps(merged_params, sort_keys=True)).encode("utf-8")).hexdigest()
+        run_id = generate_run_id(fingerprint=pre_fp)
     storage = RunStorage(qr_dir, run_id)
     run_dir = storage.init_run_dir()
 
@@ -262,7 +300,7 @@ def run(
         command=cmd_list,
         git_commit=git_snap.commit if git_snap else None,
         git_dirty=git_snap.dirty if git_snap else False,
-        parameters=detected_params,
+        parameters=merged_params,
     )
 
     # Multi-dimensional provenance & duplicate preflight check
@@ -307,8 +345,8 @@ def run(
                     code_id = ((git_snap.commit if git_snap else None) == cand_commit and (git_snap.dirty if git_snap else False) == cand_dirty)
 
                     cand_params = cand_manifest.inputs.parameters or {}
-                    changed_p = {k: f"{cand_params[k]} -> {v}" for k, v in detected_params.items() if k in cand_params and str(cand_params[k]) != str(v)}
-                    added_p = {k: v for k, v in detected_params.items() if k not in cand_params}
+                    changed_p = {k: f"{cand_params[k]} -> {v}" for k, v in merged_params.items() if k in cand_params and str(cand_params[k]) != str(v)}
+                    added_p = {k: v for k, v in merged_params.items() if k not in cand_params}
 
                     if code_id and (changed_p or added_p):
                         delta_strs = [f"{k}: {v}" for k, v in changed_p.items()] + [f"+{k}: {v}" for k, v in added_p.items()]
@@ -323,6 +361,15 @@ def run(
     runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root, python_executable=venv_python, script_path=script_file)
     hardware_snap = capture_hardware_snapshot()
 
+    # Capture Minimal Code Footprint via AST CodeTreeSniffer
+    code_footprint_meta = None
+    if entrypoint_str:
+        try:
+            sniffer = CodeTreeSniffer(project_root, run_dir)
+            code_footprint_meta = sniffer.sniff_and_package(entrypoint_str, cmd_list)
+        except Exception:
+            pass
+
     manifest = RunManifest(
         run_id=run_id,
         parent_run_id=parent,
@@ -336,15 +383,32 @@ def run(
         git=git_snap,
         runtime=runtime_snap,
         hardware=hardware_snap,
-        inputs=RunInputs(configs=detected_configs, parameters=detected_params),
+        inputs=RunInputs(
+            configs=detected_configs,
+            parameters=merged_params,
+            parameter_overrides=param_overrides,
+        ),
         pid=runtime_snap.pid,
         status="running",
     )
     storage.save_manifest(manifest)
     index.upsert_run(manifest)
 
+    if merged_params:
+        try:
+            (run_dir / "config.json").write_text(json.dumps(merged_params, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     tag_str = f" [magenta][{', '.join(merged_tags)}][/magenta]" if merged_tags else ""
     console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str} started [dim]({datetime.now().strftime('%H:%M:%S')})[/dim]")
+    if ast_defaults:
+        n_defaults = len(ast_defaults)
+        console.print(f"[dim cyan]  └─ [Code Defaults][/dim cyan] [dim]Auto-detected {n_defaults} default parameter(s) from {entrypoint_str}[/dim]")
+    if code_footprint_meta and code_footprint_meta.get("total_files", 0) > 0:
+        n_files = code_footprint_meta["total_files"]
+        kb_size = code_footprint_meta["total_bytes"] / 1024
+        console.print(f"[dim cyan]  └─ [Minimal Code Footprint][/dim cyan] [dim]Sniffed {n_files} file(s) ({kb_size:.1f} KB) via AST dependency graph[/dim]")
 
     # Execute command with live tee logging
     env_overrides = {
@@ -414,12 +478,23 @@ def run(
             for t in on_disk.tags:
                 if t not in manifest.tags:
                     manifest.tags.append(t)
-            # Retain in-code parameters while preserving CLI detected precedence
+            # Retain in-code parameters while preserving explicit CLI precedence
+            cli_keys = set(detected_params.keys())
             for pk, pv in on_disk.inputs.parameters.items():
-                if pk not in manifest.inputs.parameters:
+                if pk not in cli_keys:
                     manifest.inputs.parameters[pk] = pv
+                elif str(manifest.inputs.parameters[pk]) != str(pv):
+                    manifest.inputs.parameter_overrides[pk] = {
+                        "cli_value": manifest.inputs.parameters[pk],
+                        "code_value": pv,
+                    }
             if on_disk.inputs.parameter_overrides:
-                manifest.inputs.parameter_overrides = on_disk.inputs.parameter_overrides
+                manifest.inputs.parameter_overrides.update(on_disk.inputs.parameter_overrides)
+            if manifest.inputs.parameters:
+                try:
+                    (run_dir / "config.json").write_text(json.dumps(manifest.inputs.parameters, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
             if on_disk.inputs.datasets and not manifest.inputs.datasets:
                 manifest.inputs.datasets = on_disk.inputs.datasets
             if on_disk.notes and not manifest.notes:
@@ -1340,28 +1415,80 @@ def env_clean_cmd(run_id: Optional[str], clean_all: bool):
 @click.option("--port", default=8765, type=int, help="Port to bind the web server to (default: 8765).")
 @click.option("--host", default="127.0.0.1", help="Host address to bind (default: 127.0.0.1).")
 @click.option("--no-browser", is_flag=True, default=False, help="Do not open browser automatically.")
-def ui_cmd(port: int, host: str, no_browser: bool):
+@click.option("--workspace", "-w", is_flag=True, default=False, help="Force multi-project workspace hub mode.")
+@click.option("--single", "-s", is_flag=True, default=False, help="Force single-project mode.")
+def ui_cmd(port: int, host: str, no_browser: bool, workspace: bool, single: bool):
     """Launch the Runprint Interactive Web Dashboard (Reproducibility & Experiment Hub)."""
     import webbrowser
     from qr.ui.server import create_server
 
-    project_root = find_project_root()
-    if not project_root:
-        project_root = Path.cwd()
-        init_project(project_root)
-    qr_dir = get_qr_dir(project_root)
+    is_workspace = False
+    wm = None
+    discovered_projects = []
 
-    server = create_server(host=host, port=port, project_root=project_root, qr_dir=qr_dir)
-    url = f"http://{host}:{port}"
+    # 1. Scan for child projects inside subdirectories (e.g. C:\Users\nguye\Project contains MBVLF, medico, Runprint)
+    child_projects = find_workspace_child_projects(Path.cwd(), max_depth=2)
+
+    if single:
+        is_workspace = False
+    elif workspace or len(child_projects) >= 1:
+        discovered_projects = find_workspace_projects(Path.cwd(), max_depth=2)
+        if discovered_projects:
+            is_workspace = True
+            project_root = Path.cwd()
+            wm = WorkspaceManager(project_root, projects=discovered_projects)
+            qr_dir = None
+
+    if not is_workspace:
+        project_root = find_project_root()
+        if not project_root:
+            # Fallback: Initialize single project at current working directory
+            project_root = Path.cwd()
+            init_project(project_root)
+        qr_dir = get_qr_dir(project_root)
+
+    server = create_server(
+        host=host,
+        port=port,
+        project_root=project_root,
+        qr_dir=qr_dir,
+        workspace_manager=wm,
+        is_workspace=is_workspace,
+    )
+    actual_port = getattr(server, "server_port", port)
+    url = f"http://{host}:{actual_port}"
+
+    if actual_port != port:
+        console.print(f"[bold yellow][!] Port {port} was in use. Runprint Hub automatically bound to: {url}[/bold yellow]")
 
     console.print()
-    console.print(
-        Panel.fit(
+    if is_workspace:
+        proj_lines = "\n".join(f"  • [bold cyan]{p['name']}[/bold cyan] ([dim]{p['root_path']}[/dim])" for p in discovered_projects[:8])
+        if len(discovered_projects) > 8:
+            proj_lines += f"\n  • [dim]... and {len(discovered_projects) - 8} more projects[/dim]"
+
+        panel_content = (
+            f"[bold cyan]Runprint Workspace Hub[/bold cyan] is live at: [bold underline green]{url}[/bold underline green]\n\n"
+            f"[bold white]Mode:[/bold white] [green]Multi-Project Workspace[/green]\n"
+            f"[dim]Workspace Root: {project_root}[/dim]\n\n"
+            f"[bold]Discovered Projects ({len(discovered_projects)}):[/bold]\n"
+            f"{proj_lines}\n\n"
+            f"[yellow]Press Ctrl+C to stop the server.[/yellow]"
+        )
+        title_str = "[bold green]🌐 Multi-Project Research Workspace Hub[/bold green]"
+    else:
+        panel_content = (
             f"[bold cyan]Runprint Hub[/bold cyan] is live at: [bold underline green]{url}[/bold underline green]\n"
             f"[dim]Project Root: {project_root}[/dim]\n"
             f"[dim]QR Directory: {qr_dir}[/dim]\n"
-            f"[yellow]Press Ctrl+C to stop the server.[/yellow]",
-            title="[bold green]Experiment & Reproducibility Hub[/bold green]",
+            f"[yellow]Press Ctrl+C to stop the server.[/yellow]"
+        )
+        title_str = "[bold green]Experiment & Reproducibility Hub[/bold green]"
+
+    console.print(
+        Panel.fit(
+            panel_content,
+            title=title_str,
             border_style="cyan",
         )
     )
@@ -1382,13 +1509,146 @@ def ui_cmd(port: int, host: str, no_browser: bool):
         console.print("[green][OK] Runprint Hub stopped.[/green]")
 
 
-@main.command(name="dashboard", hidden=True)
-@click.option("--port", default=8765, type=int, help="Port to bind the web server to.")
-@click.option("--host", default="127.0.0.1", help="Host address to bind.")
-@click.option("--no-browser", is_flag=True, default=False, help="Do not open browser automatically.")
-def dashboard_cmd(port: int, host: str, no_browser: bool):
-    """Alias for 'qr ui'."""
-    ui_cmd(port=port, host=host, no_browser=no_browser)
+@main.command()
+@click.argument("run_id")
+@click.option("--branch", default=None, help="Target Git branch name (default: reproduce/<run_id>)")
+@click.option("--force", is_flag=True, default=False, help="Bypass dirty workspace safety check")
+def fork(run_id: str, branch: Optional[str], force: bool):
+    """Fork a historical run into the workspace (Code Time-Machine)."""
+    project_root = find_project_root()
+    if not project_root:
+        console.print("[bold red]Error:[/bold red] Not inside a QR project directory.")
+        sys.exit(1)
+
+    qr_dir = get_qr_dir(project_root)
+    resolved_id = resolve_run_id(run_id, qr_dir)
+    storage = RunStorage(qr_dir, resolved_id)
+
+    if not storage.manifest_path.exists():
+        console.print(f"[bold red]Error:[/bold red] Run [bold]{resolved_id}[/bold] not found in {qr_dir}.")
+        sys.exit(1)
+
+    manifest = storage.load_manifest()
+    result = fork_run_to_workspace(manifest, project_root, storage.run_dir, branch_name=branch, force=force)
+
+    if not result["success"]:
+        console.print(f"[bold red][!] Fork Blocked:[/bold red] {result['message']}")
+        if result.get("dirty_files"):
+            for df in result["dirty_files"][:5]:
+                console.print(f"  - {df}", style="yellow")
+            if len(result["dirty_files"]) > 5:
+                console.print(f"  ... and {len(result['dirty_files']) - 5} more", style="dim")
+            console.print("[dim]Use '--force' if you wish to proceed and discard or merge changes.[/dim]")
+        sys.exit(1)
+
+    # Success Table
+    table = Table(title=f"[bold green]⏱️ Code Time-Machine: Forked {resolved_id}[/bold green]", box=box.ROUNDED)
+    table.add_column("Property", style="bold cyan")
+    table.add_column("Details", style="bold white")
+
+    table.add_row("Run ID", resolved_id)
+    if result.get("branch"):
+        table.add_row("Git Branch", f"[green]{result['branch']}[/green]")
+    if result.get("commit"):
+        table.add_row("Base Commit", f"[dim]{result['commit']}[/dim]")
+    if result.get("fallback_restored"):
+        table.add_row("Restoration Mode", "[yellow]Minimal Code Snapshot (Non-Git Fallback)[/yellow]")
+
+    patched = result.get("patched_files", [])
+    if patched:
+        table.add_row("Patched / Restored Files", f"[green]{len(patched)} file(s)[/green] ({', '.join(patched[:3])}{'...' if len(patched) > 3 else ''})")
+
+    if result.get("suggested_command"):
+        table.add_row("Original Command", f"[bold yellow]qr run -- {result['suggested_command']}[/bold yellow]")
+
+    console.print()
+    console.print(table)
+    console.print(f"\n[green]✓[/green] [bold]{result['message']}[/bold]")
+    if result.get("suggested_command"):
+        console.print(f"[dim]To reproduce this run directly, execute:[/dim]")
+        console.print(f"  [bold yellow]qr run -- {result['suggested_command']}[/bold yellow]\n")
+
+
+@main.command(name="pack")
+@click.argument("run_id")
+@click.option("-o", "--output", default=None, help="Output ZIP file path (default: bundle_<run_id>.zip)")
+def pack_cmd(run_id: str, output: Optional[str]):
+    """Package a run into a standalone reproducibility bundle (.zip)."""
+    project_root = find_project_root()
+    if not project_root:
+        console.print("[bold red]Error:[/bold red] Not inside a QR project directory.")
+        sys.exit(1)
+
+    qr_dir = get_qr_dir(project_root)
+    resolved_id = resolve_run_id(run_id, qr_dir)
+    storage = RunStorage(qr_dir, resolved_id)
+
+    if not storage.manifest_path.exists():
+        console.print(f"[bold red]Error:[/bold red] Run [bold]{resolved_id}[/bold] not found in {qr_dir}.")
+        sys.exit(1)
+
+    manifest = storage.load_manifest()
+    out_zip = Path(output) if output else None
+
+    console.print(f"[dim][*] Packaging standalone reproducibility bundle for {resolved_id}...[/dim]")
+    bundle_path = create_reproducibility_bundle(manifest, project_root, storage.run_dir, output_zip_path=out_zip)
+    file_size_kb = bundle_path.stat().st_size / 1024
+
+    console.print()
+    console.print(
+        Panel.fit(
+            f"[bold green]Reproducibility Bundle Created Successfully![/bold green]\n\n"
+            f"[bold white]File:[/bold white] [cyan]{bundle_path}[/cyan] ({file_size_kb:.1f} KB)\n"
+            f"[bold white]Target Run:[/bold white] [cyan]{resolved_id}[/cyan]\n\n"
+            f"[dim]The recipient does NOT need Runprint installed. They can simply unzip and run:[/dim]\n"
+            f"  • Windows: [bold yellow]run_reproduce.bat[/bold yellow]\n"
+            f"  • Linux/macOS: [bold yellow]./run_reproduce.sh[/bold yellow]\n\n"
+            f"[dim]Or import into another Runprint Hub with:[/dim]\n"
+            f"  [bold white]qr unpack {bundle_path.name}[/bold white]",
+            title="[bold green]📦 Standalone Capsule[/bold green]",
+            border_style="green",
+        )
+    )
+
+
+@main.command(name="bundle", hidden=True)
+@click.argument("run_id")
+@click.option("-o", "--output", default=None, help="Output ZIP file path")
+def bundle_cmd(run_id: str, output: Optional[str]):
+    """Alias for 'qr pack'."""
+    pack_cmd(run_id=run_id, output=output)
+
+
+@main.command(name="unpack")
+@click.argument("zip_path", type=click.Path(exists=True))
+def unpack_cmd(zip_path: str):
+    """Import a standalone reproducibility bundle (.zip) into the local Runprint Hub."""
+    project_root = find_project_root()
+    if not project_root:
+        project_root = Path.cwd()
+        init_project(project_root)
+    qr_dir = get_qr_dir(project_root)
+
+    zip_file = Path(zip_path).resolve()
+    console.print(f"[dim][*] Importing reproducibility bundle from {zip_file.name}...[/dim]")
+
+    try:
+        imported_run_id = unpack_reproducibility_bundle(zip_file, qr_dir)
+        console.print(
+            Panel.fit(
+                f"[bold green]Imported Run Successfully![/bold green]\n\n"
+                f"[bold white]Run ID:[/bold white] [bold cyan]{imported_run_id}[/bold cyan]\n"
+                f"[bold white]Destination:[/bold white] [dim]{qr_dir / 'runs' / imported_run_id}[/dim]\n\n"
+                f"[dim]Inspect this run with:[/dim]\n"
+                f"  [bold white]qr show {imported_run_id}[/bold white]\n"
+                f"  [bold white]qr ui[/bold white]",
+                title="[bold green]📥 Bundle Imported[/bold green]",
+                border_style="green",
+            )
+        )
+    except Exception as e:
+        console.print(f"[bold red]Import failed:[/bold red] {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -15,14 +15,16 @@ from qr.cli import main
 
 def test_generate_run_id_format():
     rid = generate_run_id()
-    assert re.match(r"^QR-\d{8}-[0-9A-F]{4}-v1$", rid)
+    assert re.match(r"^QR-\d{6}-\d{4}-[0-9a-zA-Z]{8}-v1$", rid)
 
     rid_v3 = generate_run_id(version=3)
     assert rid_v3.endswith("-v3")
+    assert re.match(r"^QR-\d{6}-\d{4}-[0-9a-zA-Z]{8}-v3$", rid_v3)
 
 
 def test_extract_base_run_id():
     assert extract_base_run_id("QR-20260914-1DF6-v1") == "QR-20260914-1DF6"
+    assert extract_base_run_id("QR-20260914-1DF6-D1-v1") == "QR-20260914-1DF6-D1"
     assert extract_base_run_id("QR-20260914-1DF6-v99") == "QR-20260914-1DF6"
     assert extract_base_run_id("QR-20260914-1DF6") == "QR-20260914-1DF6"
     assert extract_base_run_id("custom-run-name") == "custom-run-name"
@@ -86,7 +88,7 @@ def test_cli_run_and_rerun_versioning(tmp_path: Path, monkeypatch):
     # 1. Run creates v1
     res1 = runner.invoke(main, ["run", "--", "python", "-c", "print('v1')"])
     assert res1.exit_code == 0
-    m = re.search(r"(QR-\d{8}-[0-9A-F]{4}-v1)", res1.output)
+    m = re.search(r"(QR-\d{6}-\d{4}-[0-9a-zA-Z]{8}-v1)", res1.output)
     assert m, f"Output should contain -v1 run id: {res1.output}"
     v1_id = m.group(1)
 
@@ -122,4 +124,23 @@ def test_cli_run_and_rerun_versioning(tmp_path: Path, monkeypatch):
     res_show3 = runner.invoke(main, ["show", v3_id])
     assert res_show3.exit_code == 0
     assert f"Parent = {v2_id}" in res_show3.output
+
+
+def test_entropy_diversity_under_cloud_containers(monkeypatch):
+    """Verify runs created simultaneously under different cloud envs have unique IDs."""
+    monkeypatch.setenv("KAGGLE_CONTAINER_NAME", "worker-node-alpha")
+    id_kaggle1 = generate_run_id()
+
+    monkeypatch.setenv("KAGGLE_CONTAINER_NAME", "worker-node-beta")
+    id_kaggle2 = generate_run_id()
+
+    monkeypatch.delenv("KAGGLE_CONTAINER_NAME", raising=False)
+    monkeypatch.setenv("COLAB_GPU", "NVIDIA-A100")
+    id_colab = generate_run_id()
+
+    assert id_kaggle1 != id_kaggle2
+    assert id_kaggle1 != id_colab
+    assert id_kaggle2 != id_colab
+    assert id_kaggle1.startswith("QR-")
+    assert id_colab.endswith("-v1")
 

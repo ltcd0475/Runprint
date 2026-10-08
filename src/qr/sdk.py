@@ -35,6 +35,9 @@ _BUFFERED_ARTIFACTS: List[Dict[str, Any]] = []
 _BUFFERED_DATASETS: List[Dict[str, Any]] = []
 _BUFFERED_NOTES: List[Dict[str, Any]] = []
 _BUFFERED_PARAMS: Dict[str, Any] = {}
+_BUFFERED_CONFUSION_MATRIX: Optional[Dict[str, Any]] = None
+_BUFFERED_CLASSIFICATION_REPORT: Optional[Dict[str, Any]] = None
+_BUFFERED_TABLES: List[Dict[str, Any]] = []
 
 _ACTIVE_RUN_ID: Optional[str] = None
 _ACTIVE_RUN_STORAGE: Optional[Any] = None
@@ -265,6 +268,96 @@ def _resolve_dataset_path(uri: str) -> Optional[Path]:
     return None
 
 
+def _inspect_dataset_samples_and_preview(
+    path_or_uri: Optional[str],
+    explicit_samples: Optional[int] = None,
+    explicit_preview: Optional[Any] = None,
+) -> tuple[Optional[int], Optional[Any]]:
+    """Inspect a dataset file to detect sample count and extract preview rows."""
+    samples = explicit_samples
+    preview = explicit_preview
+
+    # If user provided preview as a DataFrame or object with head/to_dict
+    if preview is not None:
+        try:
+            if hasattr(preview, "to_dict"):
+                preview = preview.head(5).to_dict(orient="records") if hasattr(preview, "head") else preview.to_dict()
+            elif hasattr(preview, "__iter__") and not isinstance(preview, (str, bytes, dict)):
+                preview = list(preview)[:5]
+        except Exception:
+            pass
+
+    resolved_p = _resolve_dataset_path(path_or_uri) if path_or_uri else None
+    if not resolved_p or not resolved_p.exists() or not resolved_p.is_file():
+        return samples, preview
+
+    try:
+        suffix = resolved_p.suffix.lower()
+        file_size = resolved_p.stat().st_size
+
+        # 1. Preview extraction if not provided
+        if preview is None and file_size > 0:
+            if suffix in (".csv", ".tsv"):
+                import csv
+                sep = "\t" if suffix == ".tsv" else ","
+                rows = []
+                with open(resolved_p, "r", encoding="utf-8", errors="ignore") as f:
+                    reader = csv.DictReader(f, delimiter=sep)
+                    for i, r in enumerate(reader):
+                        if i >= 5:
+                            break
+                        clean_r = {k: (v[:80] if isinstance(v, str) and len(v) > 80 else v) for k, v in r.items()}
+                        rows.append(clean_r)
+                if rows:
+                    preview = rows
+            elif suffix == ".jsonl":
+                rows = []
+                with open(resolved_p, "r", encoding="utf-8", errors="ignore") as f:
+                    for i, line in enumerate(f):
+                        if i >= 5:
+                            break
+                        line = line.strip()
+                        if line:
+                            try:
+                                rows.append(json.loads(line))
+                            except Exception:
+                                rows.append({"text": line[:100]})
+                if rows:
+                    preview = rows
+            elif suffix == ".json":
+                if file_size < 1_000_000:
+                    with open(resolved_p, "r", encoding="utf-8", errors="ignore") as f:
+                        jdata = json.load(f)
+                        if isinstance(jdata, list):
+                            preview = jdata[:5]
+                        elif isinstance(jdata, dict):
+                            preview = [{k: v for i, (k, v) in enumerate(jdata.items()) if i < 10}]
+
+        # 2. Sample count detection if not provided
+        if samples is None and file_size > 0:
+            if suffix in (".csv", ".tsv") and file_size < 100_000_000:
+                count = 0
+                with open(resolved_p, "rb") as f:
+                    for _ in f:
+                        count += 1
+                samples = max(0, count - 1)
+            elif suffix == ".jsonl" and file_size < 100_000_000:
+                count = 0
+                with open(resolved_p, "rb") as f:
+                    for _ in f:
+                        count += 1
+                samples = count
+            elif suffix == ".json" and file_size < 5_000_000:
+                with open(resolved_p, "r", encoding="utf-8", errors="ignore") as f:
+                    jdata = json.load(f)
+                    if isinstance(jdata, list):
+                        samples = len(jdata)
+    except Exception:
+        pass
+
+    return samples, preview
+
+
 TAG_FLAG_KEYS = {"tag", "tags", "run_tag", "run-tag", "runtags", "run_tags", "t"}
 
 
@@ -465,6 +558,23 @@ def log_config(
     elif _ACTIVE_MANIFEST:
         active_manifest = _ACTIVE_MANIFEST
         active_storage = _ACTIVE_RUN_STORAGE
+    else:
+        # Check if executing under qr run CLI wrapper
+        cli_run_dir = os.environ.get(ENV_RUN_DIR)
+        if cli_run_dir:
+            try:
+                target = Path(cli_run_dir)
+                mf_path = target / "manifest.json"
+                if mf_path.exists():
+                    from qr.manifest import RunManifest
+                    from qr.storage.local import RunStorage
+                    from qr.project import find_project_root, get_qr_dir
+                    active_manifest = RunManifest.from_file(mf_path)
+                    proj_root = find_project_root(target) or Path.cwd()
+                    q_dir = get_qr_dir(proj_root)
+                    active_storage = RunStorage(q_dir, active_manifest.run_id)
+            except Exception:
+                pass
 
     param_dict: Dict[str, Any] = {}
     if isinstance(parameters, dict):
@@ -488,7 +598,23 @@ def log_config(
     _BUFFERED_PARAMS.update(param_dict)
 
     if active_manifest:
-        active_manifest.inputs.parameters.update(param_dict)
+        overrides = active_manifest.inputs.parameter_overrides or {}
+        sources_map = overrides.get("_sources", {}) if isinstance(overrides, dict) else {}
+        for pk, pv in param_dict.items():
+            canon_pk = canonical_param_key(pk)
+            # If explicitly provided on CLI, keep CLI value and mark override
+            if sources_map.get(canon_pk) == "cli" and canon_pk in active_manifest.inputs.parameters:
+                cli_val = active_manifest.inputs.parameters[canon_pk]
+                if str(cli_val) != str(pv):
+                    if not isinstance(active_manifest.inputs.parameter_overrides, dict):
+                        active_manifest.inputs.parameter_overrides = {}
+                    active_manifest.inputs.parameter_overrides[canon_pk] = {
+                        "cli_value": cli_val,
+                        "code_value": pv,
+                    }
+            else:
+                active_manifest.inputs.parameters[canon_pk] = pv
+
         if stage_tag and str(stage_tag).strip() not in active_manifest.tags:
             active_manifest.tags.append(str(stage_tag).strip())
         if active_storage:
@@ -562,37 +688,72 @@ artifact_log = log_artifact
 
 
 def log_dataset(
-    name: Union[str, Dict[str, Any]],
+    name: Optional[Union[str, Dict[str, Any]]] = None,
     uri: Optional[str] = None,
     version: Optional[str] = None,
     fingerprint: Optional[str] = None,
     tag: Optional[str] = None,
     phase: Optional[str] = None,
     split: Optional[str] = None,
+    samples: Optional[int] = None,
+    preview: Optional[Any] = None,
     **kwargs: Any,
 ) -> None:
     """
-    Declare an input dataset reference, version, and fingerprint.
+    Declare an input dataset reference, version, fingerprint, sample count, and preview.
     Automatically calculates SHA256 fingerprint for local files or directories
     if fingerprint is not explicitly provided.
+    Inspects tabular files (CSV, JSONL) for sample counts and preview rows.
     Immediately updates manifest.json and inputs_datasets.json on disk.
     """
     if not is_main_process():
         return
 
     stage_tag = tag or phase or split or kwargs.get("stage")
+    explicit_samples = samples if samples is not None else (
+        kwargs.get("num_samples") or kwargs.get("size") or kwargs.get("count")
+    )
+    explicit_preview = preview if preview is not None else (
+        kwargs.get("sample") or kwargs.get("data_sample")
+    )
+
     if isinstance(name, dict):
-        d_name = name.get("name", "dataset")
+        d_name = name.get("name")
         d_uri = name.get("uri", name.get("path", ""))
         d_version = name.get("version", version)
         d_fp = name.get("fingerprint", fingerprint)
+        if explicit_samples is None:
+            explicit_samples = name.get("samples") or name.get("num_samples") or name.get("size") or name.get("count")
+        if explicit_preview is None:
+            explicit_preview = name.get("preview") or name.get("sample")
         if not stage_tag:
             stage_tag = name.get("tag") or name.get("phase") or name.get("split") or name.get("stage")
     else:
-        d_name = str(name)
+        d_name = str(name) if name is not None else kwargs.get("name")
         d_uri = str(uri) if uri is not None else kwargs.get("path", "")
         d_version = version or kwargs.get("version")
         d_fp = fingerprint or kwargs.get("fingerprint")
+
+    # If user provided a dataset object in kwargs, e.g. qr.dataset(data=my_df, tag="train")
+    data_obj = kwargs.get("data") or kwargs.get("dataset")
+    if explicit_samples is None and data_obj is not None and hasattr(data_obj, "__len__"):
+        try:
+            explicit_samples = len(data_obj)
+        except Exception:
+            pass
+    if explicit_preview is None and data_obj is not None:
+        explicit_preview = data_obj
+
+    if not d_name:
+        if stage_tag:
+            d_name = f"{stage_tag}_dataset"
+        elif d_uri:
+            d_name = Path(d_uri).stem or "dataset"
+        else:
+            d_name = "dataset"
+
+    # Inspect file for sample count & preview snippet if needed
+    det_samples, det_preview = _inspect_dataset_samples_and_preview(d_uri, explicit_samples, explicit_preview)
 
     fp = d_fp
     if fp and not fp.startswith("sha256:") and len(fp) == 64:
@@ -611,6 +772,13 @@ def log_dataset(
     }
     if stage_tag:
         record["tag"] = str(stage_tag).strip()
+    if det_samples is not None:
+        try:
+            record["samples"] = int(det_samples)
+        except Exception:
+            pass
+    if det_preview is not None:
+        record["preview"] = det_preview
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -698,6 +866,254 @@ note = log_note
 note_log = log_note
 
 
+def _to_serializable(val: Any) -> Any:
+    """Recursively convert NumPy arrays, PyTorch tensors, or custom types to serializable Python primitives."""
+    if hasattr(val, "tolist") and callable(getattr(val, "tolist")):
+        try:
+            return val.tolist()
+        except Exception:
+            pass
+    if hasattr(val, "to_dict") and callable(getattr(val, "to_dict")):
+        try:
+            return val.to_dict(orient="records")
+        except Exception:
+            try:
+                return val.to_dict()
+            except Exception:
+                pass
+    if isinstance(val, (list, tuple)):
+        return [_to_serializable(x) for x in val]
+    if isinstance(val, dict):
+        return {str(k): _to_serializable(v) for k, v in val.items()}
+    if hasattr(val, "item") and callable(getattr(val, "item")):
+        try:
+            return val.item()
+        except Exception:
+            pass
+    return val
+
+
+def log_confusion_matrix(
+    matrix: Any = None,
+    labels: Optional[List[str]] = None,
+    title: Optional[str] = None,
+    stage: Optional[str] = None,
+    epoch: Optional[Union[int, float]] = None,
+    step: Optional[Union[int, float]] = None,
+    **kwargs: Any,
+) -> None:
+    """Log an N x N confusion matrix for classification evaluation."""
+    if not is_main_process():
+        return
+
+    raw_mat = _to_serializable(matrix if matrix is not None else kwargs.pop("cm", None))
+    if not isinstance(raw_mat, list):
+        return
+
+    n_rows = len(raw_mat)
+    if labels is None:
+        labels = [str(i) for i in range(n_rows)]
+    else:
+        labels = [str(l) for l in labels]
+
+    payload = {
+        "matrix": raw_mat,
+        "labels": labels,
+        "title": title or "Confusion Matrix",
+        "stage": stage or kwargs.get("tag") or kwargs.get("phase") or kwargs.get("split") or "eval",
+        "timestamp": time.time(),
+    }
+    if epoch is not None:
+        payload["epoch"] = epoch
+    if step is not None:
+        payload["step"] = step
+
+    run_dir = _get_run_dir()
+    if run_dir:
+        eval_dir = run_dir / "eval"
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        cm_path = eval_dir / "confusion_matrix.json"
+        try:
+            cm_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    else:
+        global _BUFFERED_CONFUSION_MATRIX
+        _BUFFERED_CONFUSION_MATRIX = payload
+
+
+# Aliases without 'log_'
+confusion_matrix = log_confusion_matrix
+confusion_matrix_log = log_confusion_matrix
+
+
+def log_classification_report(
+    report: Any = None,
+    title: Optional[str] = None,
+    stage: Optional[str] = None,
+    epoch: Optional[Union[int, float]] = None,
+    step: Optional[Union[int, float]] = None,
+    **kwargs: Any,
+) -> None:
+    """Log a classification report containing precision, recall, f1-score, and support per class."""
+    if not is_main_process():
+        return
+
+    raw_rep = _to_serializable(report if report is not None else kwargs.pop("cr", None))
+    if not isinstance(raw_rep, dict):
+        return
+
+    classes: Dict[str, Any] = {}
+    accuracy: Optional[float] = None
+    macro_avg: Optional[Dict[str, Any]] = None
+    weighted_avg: Optional[Dict[str, Any]] = None
+
+    for k, v in raw_rep.items():
+        k_str = str(k).strip()
+        if k_str == "accuracy":
+            if isinstance(v, (int, float)):
+                accuracy = float(v)
+            elif isinstance(v, dict) and "precision" in v:
+                accuracy = float(v.get("precision", 0.0))
+        elif k_str in ("macro avg", "macro_avg"):
+            macro_avg = v if isinstance(v, dict) else {}
+        elif k_str in ("weighted avg", "weighted_avg"):
+            weighted_avg = v if isinstance(v, dict) else {}
+        else:
+            if isinstance(v, dict):
+                classes[k_str] = v
+
+    payload = {
+        "classes": classes,
+        "accuracy": accuracy,
+        "macro_avg": macro_avg,
+        "weighted_avg": weighted_avg,
+        "raw": raw_rep,
+        "report": raw_rep,
+        "title": title or "Classification Report",
+        "stage": stage or kwargs.get("tag") or kwargs.get("phase") or kwargs.get("split") or "eval",
+        "timestamp": time.time(),
+    }
+    if isinstance(raw_rep, dict):
+        for rk, rv in raw_rep.items():
+            if rk not in payload:
+                payload[rk] = rv
+    if epoch is not None:
+        payload["epoch"] = epoch
+    if step is not None:
+        payload["step"] = step
+
+    run_dir = _get_run_dir()
+    if run_dir:
+        eval_dir = run_dir / "eval"
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        cr_path = eval_dir / "classification_report.json"
+        try:
+            cr_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    else:
+        global _BUFFERED_CLASSIFICATION_REPORT
+        _BUFFERED_CLASSIFICATION_REPORT = payload
+
+
+# Aliases without 'log_'
+classification_report = log_classification_report
+classification_report_log = log_classification_report
+
+
+def log_table(
+    name: str = "custom_table",
+    columns: Optional[List[str]] = None,
+    rows: Optional[Any] = None,
+    title: Optional[str] = None,
+    stage: Optional[str] = None,
+    epoch: Optional[Union[int, float]] = None,
+    step: Optional[Union[int, float]] = None,
+    **kwargs: Any,
+) -> None:
+    """Log an arbitrary evaluation table (e.g. per-class IoU, sample predictions, error analysis)."""
+    if not is_main_process():
+        return
+
+    if rows is None and "data" in kwargs:
+        rows = kwargs.pop("data")
+
+    cols: List[str] = []
+    data_rows: List[List[Any]] = []
+
+    if rows is None and columns is not None and isinstance(columns, (list, tuple)) and len(columns) > 0 and isinstance(columns[0], dict):
+        rows = columns
+        columns = list(rows[0].keys())
+
+    if rows is not None and hasattr(rows, "columns") and hasattr(rows, "values"):
+        cols = [str(c) for c in rows.columns]
+        val_list = rows.values.tolist() if hasattr(rows.values, "tolist") else list(rows.values)
+        data_rows = _to_serializable(val_list)
+    elif isinstance(rows, (list, tuple)):
+        if rows and isinstance(rows[0], dict):
+            cols = [str(c) for c in (columns or list(rows[0].keys()))]
+            for r in rows:
+                data_rows.append([_to_serializable(r.get(c, "")) for c in cols])
+        else:
+            cols = [str(c) for c in (columns or [f"col_{i}" for i in range(len(rows[0]) if rows and isinstance(rows[0], (list, tuple)) else 0)])]
+            data_rows = _to_serializable(rows)
+    else:
+        cols = [str(c) for c in (columns or [])]
+        data_rows = []
+
+    table_item = {
+        "name": str(name),
+        "title": title or str(name),
+        "columns": cols,
+        "rows": data_rows,
+        "data": data_rows,
+        "stage": stage or kwargs.get("tag") or kwargs.get("phase") or kwargs.get("split") or "eval",
+        "timestamp": time.time(),
+    }
+    if epoch is not None:
+        table_item["epoch"] = epoch
+    if step is not None:
+        table_item["step"] = step
+
+    run_dir = _get_run_dir()
+    if run_dir:
+        eval_dir = run_dir / "eval"
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        tables_path = eval_dir / "tables.json"
+        existing_tables: List[Dict[str, Any]] = []
+        if tables_path.exists():
+            try:
+                content = json.loads(tables_path.read_text(encoding="utf-8"))
+                if isinstance(content, dict) and "tables" in content:
+                    existing_tables = content["tables"]
+                elif isinstance(content, list):
+                    existing_tables = content
+            except Exception:
+                existing_tables = []
+        idx = next((i for i, t in enumerate(existing_tables) if t.get("name") == name), -1)
+        if idx >= 0:
+            existing_tables[idx] = table_item
+        else:
+            existing_tables.append(table_item)
+        try:
+            tables_path.write_text(json.dumps(existing_tables, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    else:
+        global _BUFFERED_TABLES
+        idx = next((i for i, t in enumerate(_BUFFERED_TABLES) if t.get("name") == name), -1)
+        if idx >= 0:
+            _BUFFERED_TABLES[idx] = table_item
+        else:
+            _BUFFERED_TABLES.append(table_item)
+
+
+# Aliases without 'log_'
+table = log_table
+table_log = log_table
+
+
 def log(
     data: Any = None,
     val_or_type: Optional[Any] = None,
@@ -712,20 +1128,49 @@ def log(
 ) -> None:
     """
     Universal logging entrypoint supporting tag, phase, split, and main across all categories.
-    
-    Args:
-        data: The payload to log (dict of metrics/config, metric name, dataset name/dict, artifact path, or note text).
-        val_or_type: Optional value for key-value pair, or explicit type string.
-        type: Optional explicit log type: 'metric' | 'config' | 'dataset' | 'artifact' | 'note' | 'model_stats'.
-        step: Optional step index (for 'metric').
-        epoch: Optional epoch index (for 'metric').
-        tag: Optional stage tag ('train', 'val', 'test', etc.).
-        phase: Alias for tag.
-        split: Alias for tag.
-        main: Optional primary metric name or list of names.
-        **kwargs: Additional parameters.
+    Automatically detects evaluation artifacts (confusion_matrix, classification_report, table).
     """
+    extra_kw = dict(kwargs)
     t = type.lower() if type else None
+
+    # 1. Automatic Recognition via Keyword Arguments or Explicit Type
+    if "confusion_matrix" in extra_kw or "matrix" in extra_kw or t in ("confusion_matrix", "matrix"):
+        cm_val = extra_kw.pop("confusion_matrix", extra_kw.pop("matrix", data))
+        labels_val = extra_kw.pop("labels", None)
+        log_confusion_matrix(cm_val, labels=labels_val, step=step, epoch=epoch, tag=tag, phase=phase, split=split, **extra_kw)
+        return
+
+    if "classification_report" in extra_kw or "report" in extra_kw or t in ("classification_report", "report"):
+        cr_val = extra_kw.pop("classification_report", extra_kw.pop("report", data))
+        log_classification_report(cr_val, step=step, epoch=epoch, tag=tag, phase=phase, split=split, **extra_kw)
+        return
+
+    if "table" in extra_kw or t == "table":
+        tbl_val = extra_kw.pop("table", data)
+        name_val = extra_kw.pop("name", extra_kw.pop("table_name", "custom_table"))
+        cols_val = extra_kw.pop("columns", None)
+        rows_val = extra_kw.pop("rows", tbl_val)
+        if isinstance(tbl_val, dict):
+            name_val = tbl_val.get("name", tbl_val.get("title", name_val))
+            cols_val = tbl_val.get("columns", cols_val)
+            rows_val = tbl_val.get("rows", tbl_val.get("data", rows_val))
+        log_table(name=name_val, columns=cols_val, rows=rows_val, step=step, epoch=epoch, tag=tag, phase=phase, split=split, **extra_kw)
+        return
+
+    # 2. Structural Auto-Detection on `data`
+    if isinstance(data, dict):
+        if "macro avg" in data or "macro_avg" in data or "weighted avg" in data or "weighted_avg" in data:
+            log_classification_report(data, step=step, epoch=epoch, tag=tag, phase=phase, split=split, **extra_kw)
+            return
+        if len(data) > 0 and all(isinstance(v, dict) and ("f1-score" in v or "f1" in v) for v in data.values()):
+            log_classification_report(data, step=step, epoch=epoch, tag=tag, phase=phase, split=split, **extra_kw)
+            return
+    elif isinstance(data, (list, tuple)) and len(data) > 0 and isinstance(data[0], (list, tuple)):
+        if all(isinstance(r, (list, tuple)) and len(r) == len(data) for r in data):
+            labels_val = extra_kw.pop("labels", None)
+            log_confusion_matrix(data, labels=labels_val, step=step, epoch=epoch, tag=tag, phase=phase, split=split, **extra_kw)
+            return
+
     val_or_step = val_or_type
 
     if t is None:
@@ -745,7 +1190,6 @@ def log(
         else:
             t = "metric"
 
-    extra_kw = dict(kwargs)
     if t in ("model_stats", "model_summary"):
         payload = data if isinstance(data, dict) else extra_kw
         log_model_summary(payload, tag=tag, phase=phase, split=split)
@@ -942,6 +1386,7 @@ def _format_duration(seconds: Optional[float]) -> str:
 def _flush_buffers_to_dir(target_dir: Path) -> None:
     """Flush any buffered in-memory items to target run directory."""
     global _BUFFERED_METRICS, _BUFFERED_ARTIFACTS, _BUFFERED_DATASETS, _BUFFERED_NOTES
+    global _BUFFERED_CONFUSION_MATRIX, _BUFFERED_CLASSIFICATION_REPORT, _BUFFERED_TABLES
 
     if _BUFFERED_METRICS:
         metrics_path = target_dir / "metrics.jsonl"
@@ -992,6 +1437,33 @@ def _flush_buffers_to_dir(target_dir: Path) -> None:
         except Exception:
             pass
         _BUFFERED_NOTES.clear()
+
+    if _BUFFERED_CONFUSION_MATRIX or _BUFFERED_CLASSIFICATION_REPORT or _BUFFERED_TABLES:
+        eval_dir = target_dir / "eval"
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        if _BUFFERED_CONFUSION_MATRIX:
+            cm_path = eval_dir / "confusion_matrix.json"
+            try:
+                cm_path.write_text(json.dumps(_BUFFERED_CONFUSION_MATRIX, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            _BUFFERED_CONFUSION_MATRIX = None
+
+        if _BUFFERED_CLASSIFICATION_REPORT:
+            cr_path = eval_dir / "classification_report.json"
+            try:
+                cr_path.write_text(json.dumps(_BUFFERED_CLASSIFICATION_REPORT, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            _BUFFERED_CLASSIFICATION_REPORT = None
+
+        if _BUFFERED_TABLES:
+            tables_path = eval_dir / "tables.json"
+            try:
+                tables_path.write_text(json.dumps(_BUFFERED_TABLES, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            _BUFFERED_TABLES.clear()
 
 
 def _finalize_state(state: _RunState, status: str = "completed", exit_code: int = 0) -> None:
@@ -1174,20 +1646,26 @@ def activate(
                             updated = True
 
                     # Merge params: CLI args have precedence over in-code params
+                    effective_params = dict(_BUFFERED_PARAMS)
                     if params:
+                        effective_params.update(params)
+
+                    if effective_params:
                         overrides = dict(manifest.inputs.parameter_overrides or {})
-                        for raw_k, v in params.items():
+                        sources_map = overrides.get("_sources", {}) if isinstance(overrides, dict) else {}
+                        for raw_k, v in effective_params.items():
                             canon_k = canonical_param_key(raw_k)
                             if canon_k in TAG_FLAG_KEYS:
                                 continue
-                            if canon_k in manifest.inputs.parameters:
+                            if sources_map.get(canon_k) == "cli" and canon_k in manifest.inputs.parameters:
                                 cli_val = manifest.inputs.parameters[canon_k]
-                                if cli_val != v:
+                                if str(cli_val) != str(v):
                                     overrides[canon_k] = {"cli_value": cli_val, "code_value": v}
                                     updated = True
                             else:
-                                manifest.inputs.parameters[canon_k] = v
-                                updated = True
+                                if canon_k not in manifest.inputs.parameters or manifest.inputs.parameters[canon_k] != v:
+                                    manifest.inputs.parameters[canon_k] = v
+                                    updated = True
                         manifest.inputs.parameter_overrides = overrides
 
                     from qr.project import find_project_root, get_qr_dir
@@ -1412,6 +1890,24 @@ class RunContext:
     def log_model_summary(self, *args: Any, **kwargs: Any) -> None:
         log_model_summary(*args, **kwargs)
 
+    def log_confusion_matrix(self, *args: Any, **kwargs: Any) -> None:
+        log_confusion_matrix(*args, **kwargs)
+
+    def confusion_matrix(self, *args: Any, **kwargs: Any) -> None:
+        log_confusion_matrix(*args, **kwargs)
+
+    def log_classification_report(self, *args: Any, **kwargs: Any) -> None:
+        log_classification_report(*args, **kwargs)
+
+    def classification_report(self, *args: Any, **kwargs: Any) -> None:
+        log_classification_report(*args, **kwargs)
+
+    def log_table(self, *args: Any, **kwargs: Any) -> None:
+        log_table(*args, **kwargs)
+
+    def table(self, *args: Any, **kwargs: Any) -> None:
+        log_table(*args, **kwargs)
+
     def log(self, *args: Any, **kwargs: Any) -> None:
         log(*args, **kwargs)
 
@@ -1432,6 +1928,9 @@ class RunContext:
     note_log = log_note
     model_summary = log_model_summary
     model_stats = log_model_summary
+    confusion_matrix_log = log_confusion_matrix
+    classification_report_log = log_classification_report
+    table_log = log_table
 
     def seed(self, seed_val: int = 42, deterministic: bool = True) -> int:
         return seed(seed=seed_val, deterministic=deterministic)
@@ -1697,8 +2196,9 @@ def _setup_streams(stdout_path: Path, stderr_path: Path):
 def _reset_sdk_state():
     """Reset internal state for testing isolation."""
     global _BUFFERED_METRICS, _BUFFERED_ARTIFACTS, _BUFFERED_DATASETS, _BUFFERED_NOTES, _BUFFERED_PARAMS
+    global _BUFFERED_CONFUSION_MATRIX, _BUFFERED_CLASSIFICATION_REPORT, _BUFFERED_TABLES
     global _ACTIVE_RUN_ID, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR, _ACTIVE_MANIFEST, _IS_FINALIZED
-    global _RUN_STACK, _STREAM_STACK
+    global _RUN_STACK, _STREAM_STACK, _ARGPARSE_HOOK_ACTIVE
     while _STREAM_STACK and len(_STREAM_STACK._stack) > 0:
         _STREAM_STACK.pop()
     _restore_streams()
@@ -1707,11 +2207,77 @@ def _reset_sdk_state():
     _BUFFERED_DATASETS = []
     _BUFFERED_NOTES = []
     _BUFFERED_PARAMS = {}
+    _BUFFERED_CONFUSION_MATRIX = None
+    _BUFFERED_CLASSIFICATION_REPORT = None
+    _BUFFERED_TABLES = []
     _RUN_STACK = []
     _ACTIVE_RUN_ID = None
     _ACTIVE_RUN_STORAGE = None
     _ACTIVE_RUN_DIR = None
     _ACTIVE_MANIFEST = None
     _IS_FINALIZED = False
+    _ARGPARSE_HOOK_ACTIVE = True
     os.environ.pop(ENV_RUN_ID, None)
     os.environ.pop(ENV_RUN_DIR, None)
+
+
+# ==============================================================================
+# Automatic ArgumentParser Hooking (Zero-code parameter capture)
+# ==============================================================================
+
+_ORIGINAL_ARGPARSE_PARSE_ARGS: Optional[Any] = None
+_ARGPARSE_HOOK_ACTIVE: bool = True
+
+
+def disable_argparse_autolog() -> None:
+    """Disable automatic logging of argparse arguments."""
+    global _ARGPARSE_HOOK_ACTIVE
+    _ARGPARSE_HOOK_ACTIVE = False
+
+
+def enable_argparse_autolog() -> None:
+    """Enable automatic logging of argparse arguments."""
+    global _ARGPARSE_HOOK_ACTIVE
+    _ARGPARSE_HOOK_ACTIVE = True
+
+
+def _install_argparse_hook() -> None:
+    """
+    Transparently wrap argparse.ArgumentParser.parse_args to automatically capture
+    parsed arguments and default values into Runprint experiment tracking.
+    """
+    global _ORIGINAL_ARGPARSE_PARSE_ARGS
+    if os.environ.get("QR_DISABLE_ARGPARSE_HOOK") == "1":
+        return
+    if _ORIGINAL_ARGPARSE_PARSE_ARGS is not None:
+        return
+
+    try:
+        import argparse
+
+        _ORIGINAL_ARGPARSE_PARSE_ARGS = argparse.ArgumentParser.parse_args
+
+        def _patched_parse_args(self, *args, **kwargs):
+            parsed = _ORIGINAL_ARGPARSE_PARSE_ARGS(self, *args, **kwargs)
+            if not _ARGPARSE_HOOK_ACTIVE:
+                return parsed
+            try:
+                if parsed is not None and hasattr(parsed, "__dict__"):
+                    arg_dict = {
+                        k: v for k, v in vars(parsed).items()
+                        if not k.startswith("_") and v is not None
+                    }
+                    if arg_dict:
+                        log_config(arg_dict)
+            except Exception:
+                pass
+            return parsed
+
+        argparse.ArgumentParser.parse_args = _patched_parse_args
+    except Exception:
+        pass
+
+
+# Auto-install argparse hook on import unless disabled
+_install_argparse_hook()
+

@@ -108,6 +108,12 @@ def test_ui_server_rest_endpoints(tmp_path: Path):
             ids = [r["run_id"] for r in data["runs"]]
             assert run1_id in ids
             assert run2_id in ids
+            r1 = next(r for r in data["runs"] if r["run_id"] == run1_id)
+            r2 = next(r for r in data["runs"] if r["run_id"] == run2_id)
+            assert r1.get("latest_metrics", {}).get("loss") == 0.3
+            assert r1.get("latest_metrics", {}).get("acc") == 0.9
+            assert r2.get("latest_metrics", {}).get("loss") == 0.2
+            assert r2.get("latest_metrics", {}).get("acc") == 0.94
 
         # 3. GET /api/runs/<run_id>
         with urllib.request.urlopen(f"{base_url}/api/runs/{run1_id}") as res:
@@ -233,6 +239,70 @@ def test_ui_server_rest_endpoints(tmp_path: Path):
             sync_data = json.loads(res.read().decode("utf-8"))
             assert sync_data["status"] == "success"
             assert "scanned_disk" in sync_data
+
+        # 15. POST /api/runs/<run_id>/notes (Dynamic research note appending)
+        note_req = urllib.request.Request(
+            f"{base_url}/api/runs/{run1_id}/notes",
+            data=json.dumps({"text": "Observed gradient spike at step 2", "tag": "anomaly"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(note_req) as res:
+            assert res.status == 200
+            note_res = json.loads(res.read().decode("utf-8"))
+            assert note_res["success"] is True
+            assert note_res["note"]["tag"] == "anomaly"
+            assert note_res["note"]["text"] == "Observed gradient spike at step 2"
+
+        # Verify GET /api/runs/<run_id> now returns notes_log
+        with urllib.request.urlopen(f"{base_url}/api/runs/{run1_id}") as res:
+            assert res.status == 200
+            detail_with_notes = json.loads(res.read().decode("utf-8"))
+            assert "notes_log" in detail_with_notes
+            assert len(detail_with_notes["notes_log"]) == 1
+            assert detail_with_notes["notes_log"][0]["tag"] == "anomaly"
+
+        # 16. Evaluation Suite: GET /api/runs/<run_id>/eval
+        # First verify empty eval returns has_eval: False
+        with urllib.request.urlopen(f"{base_url}/api/runs/{run1_id}/eval") as res:
+            assert res.status == 200
+            eval_empty = json.loads(res.read().decode("utf-8"))
+            assert eval_empty["has_eval"] is False
+            assert eval_empty["confusion_matrix"] is None
+            assert eval_empty["classification_report"] is None
+            assert eval_empty["tables"] == []
+
+        # Populate evaluation artifacts on disk
+        storage1 = RunStorage(qr_dir, run1_id)
+        storage1.init_eval_dir()
+        storage1.confusion_matrix_path.write_text(
+            json.dumps({"matrix": [[45, 5], [2, 48]], "labels": ["Cat", "Dog"]}),
+            encoding="utf-8"
+        )
+        storage1.classification_report_path.write_text(
+            json.dumps({"accuracy": 0.93, "macro avg": {"f1-score": 0.93}}),
+            encoding="utf-8"
+        )
+        storage1.tables_path.write_text(
+            json.dumps([{"name": "test_table", "columns": ["id", "val"], "data": [[1, 10]]}]),
+            encoding="utf-8"
+        )
+
+        # Re-fetch /eval
+        with urllib.request.urlopen(f"{base_url}/api/runs/{run1_id}/eval") as res:
+            assert res.status == 200
+            eval_data = json.loads(res.read().decode("utf-8"))
+            assert eval_data["has_eval"] is True
+            assert eval_data["confusion_matrix"]["matrix"] == [[45, 5], [2, 48]]
+            assert eval_data["classification_report"]["accuracy"] == 0.93
+            assert len(eval_data["tables"]) == 1
+            assert eval_data["tables"][0]["name"] == "test_table"
+
+        # Verify GET /api/runs/<run1_id> returns has_eval: True
+        with urllib.request.urlopen(f"{base_url}/api/runs/{run1_id}") as res:
+            assert res.status == 200
+            run1_detail = json.loads(res.read().decode("utf-8"))
+            assert run1_detail["has_eval"] is True
 
     finally:
         server.shutdown()

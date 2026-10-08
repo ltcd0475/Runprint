@@ -60,6 +60,9 @@ class DatasetInput(BaseModel):
     version: Optional[str] = Field(default=None, description="Dataset version tag")
     fingerprint: Optional[str] = Field(default=None, description="Cryptographic hash or checksum")
     sha256: Optional[str] = Field(default=None, description="SHA-256 hash or checksum")
+    tag: Optional[str] = Field(default=None, description="Dataset split or stage tag, e.g. train, test, val")
+    samples: Optional[int] = Field(default=None, description="Total sample count or number of items/rows in the dataset")
+    preview: Optional[Any] = Field(default=None, description="Sample preview rows, schema snippet, or summary dictionary")
 
     @property
     def path(self) -> str:

@@ -28,7 +28,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from qr.cli import extract_cli_parameters
 from qr.manifest import RunManifest
-from qr.project import find_project_root, get_qr_dir, is_project_initialized
+from qr.project import (
+    WorkspaceManager,
+    find_project_root,
+    find_workspace_projects,
+    get_qr_dir,
+    is_project_initialized,
+)
 from qr.rerun import run_rerun_preflight
 from qr.scoring import calculate_restorability_score
 from qr.storage.index import (
@@ -48,9 +54,10 @@ from qr.ui.inspector import (
 class ProcessSupervisor:
     """Manages long-running experiment subprocesses spawned from the Web UI."""
 
-    def __init__(self, project_root: Path, qr_dir: Path):
+    def __init__(self, project_root: Path, qr_dir: Path, workspace_manager: Optional[WorkspaceManager] = None):
         self.project_root = project_root
         self.qr_dir = qr_dir
+        self.workspace_manager = workspace_manager
         self.active_processes: Dict[str, subprocess.Popen] = {}
         self._lock = threading.Lock()
 
@@ -61,15 +68,20 @@ class ProcessSupervisor:
         tags: Optional[List[str]] = None,
         notes: Optional[str] = None,
         parent: Optional[str] = None,
+        project_root: Optional[Path] = None,
+        qr_dir: Optional[Path] = None,
     ) -> str:
         """Launch a run in the background using `python -m qr.cli run`."""
         with self._lock:
+            target_qr_dir = qr_dir or self.qr_dir
+            target_proj_root = project_root or self.project_root
+
             if parent:
-                run_id = generate_next_version_run_id(parent, self.qr_dir)
+                run_id = generate_next_version_run_id(parent, target_qr_dir)
             else:
                 run_id = generate_run_id()
 
-            work_dir = Path(cwd).resolve() if cwd else self.project_root
+            work_dir = Path(cwd).resolve() if cwd else target_proj_root
 
             # Build CLI command
             cli_args = [
@@ -109,7 +121,7 @@ class ProcessSupervisor:
             self.active_processes[run_id] = proc
             return run_id
 
-    def abort_run(self, run_id: str) -> bool:
+    def abort_run(self, run_id: str, qr_dir: Optional[Path] = None) -> bool:
         """Terminate or kill a running experiment process."""
         with self._lock:
             proc = self.active_processes.get(run_id)
@@ -118,9 +130,17 @@ class ProcessSupervisor:
         if proc:
             pid = proc.pid
 
+        target_qr = qr_dir
+        if not target_qr and self.workspace_manager:
+            p = self.workspace_manager.find_project_for_run(run_id)
+            if p:
+                target_qr = Path(p["qr_dir"])
+        if not target_qr:
+            target_qr = self.qr_dir
+
         if pid is None:
             # Check run.pid file
-            pid_file = self.qr_dir / "runs" / run_id / "run.pid"
+            pid_file = target_qr / "runs" / run_id / "run.pid"
             if pid_file.is_file():
                 try:
                     pid = int(pid_file.read_text(encoding="utf-8").strip())
@@ -129,7 +149,7 @@ class ProcessSupervisor:
 
         if pid is None or not is_pid_alive(pid):
             # Process already dead, reconcile status
-            self._reconcile_interrupted(run_id)
+            self._reconcile_interrupted(run_id, qr_dir=target_qr)
             return True
 
         # Attempt graceful termination then kill
@@ -162,12 +182,20 @@ class ProcessSupervisor:
             except Exception:
                 pass
 
-        self._reconcile_interrupted(run_id)
+        self._reconcile_interrupted(run_id, qr_dir=target_qr)
         return True
 
-    def _reconcile_interrupted(self, run_id: str) -> None:
+    def _reconcile_interrupted(self, run_id: str, qr_dir: Optional[Path] = None) -> None:
         """Set run status to interrupted in manifest and database."""
-        storage = RunStorage(self.qr_dir, run_id)
+        target_qr = qr_dir
+        if not target_qr and self.workspace_manager:
+            p = self.workspace_manager.find_project_for_run(run_id)
+            if p:
+                target_qr = Path(p["qr_dir"])
+        if not target_qr:
+            target_qr = self.qr_dir
+
+        storage = RunStorage(target_qr, run_id)
         if storage.manifest_path.exists():
             try:
                 manifest = storage.load_manifest()
@@ -178,7 +206,7 @@ class ProcessSupervisor:
                 manifest.restorability_score = score_rep.score
                 manifest.restorability_status = score_rep.status
                 storage.save_manifest(manifest)
-                db_path = self.qr_dir / "index.sqlite"
+                db_path = target_qr / "index.sqlite"
                 RunIndex(db_path).upsert_run(manifest)
             except Exception:
                 pass
@@ -315,6 +343,55 @@ def generate_reproducibility_report_html(manifest: RunManifest, run_dir: Path) -
 </html>"""
 
 
+
+_run_latest_metrics_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def get_run_latest_metrics(run_dir: Path) -> Dict[str, Any]:
+    """Extract latest numeric metrics from metrics.jsonl using fast mtime-cached reader."""
+    metrics_path = run_dir / "metrics.jsonl"
+    if not metrics_path.is_file():
+        return {}
+    try:
+        mtime = metrics_path.stat().st_mtime
+        cached = _run_latest_metrics_cache.get(run_dir.name)
+        if cached and cached[0] == mtime:
+            return cached[1]
+
+        metrics: Dict[str, Any] = {}
+        file_size = metrics_path.stat().st_size
+        lines: List[str] = []
+        if file_size <= 65536:
+            lines = metrics_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        else:
+            with open(metrics_path, "rb") as f:
+                f.seek(file_size - 65536)
+                chunk = f.read().decode("utf-8", errors="ignore")
+                lines = chunk.splitlines()[1:]
+
+        for line in reversed(lines):
+            line_str = line.strip()
+            if not line_str:
+                continue
+            try:
+                obj = json.loads(line_str)
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        if k in ("timestamp", "step", "phase", "split", "tag", "main"):
+                            continue
+                        if k.startswith("model_params_") or k in ("total_parameters", "trainable_parameters"):
+                            continue
+                        if isinstance(v, (int, float)) and k not in metrics:
+                            metrics[k] = v
+            except Exception:
+                continue
+
+        _run_latest_metrics_cache[run_dir.name] = (mtime, metrics)
+        return metrics
+    except Exception:
+        return {}
+
+
 class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
     """Handles REST API requests, Server-Sent Events, and static UI serving."""
 
@@ -322,28 +399,62 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
     project_root: Path
     qr_dir: Path
     static_file_path: Path
+    workspace_manager: Optional[WorkspaceManager] = None
+    is_workspace: bool = False
+
+    def _resolve_target_project(
+        self,
+        project_query: Optional[str] = None,
+        run_id: Optional[str] = None,
+    ) -> Tuple[Path, Path, Optional[Dict[str, Any]]]:
+        """Resolve (project_root, qr_dir, project_info) for the current request."""
+        if self.workspace_manager:
+            if project_query and project_query != "__all__":
+                p = self.workspace_manager.get_project(project_query)
+                if p:
+                    return Path(p["root_path"]), Path(p["qr_dir"]), p
+            if run_id:
+                p = self.workspace_manager.find_project_for_run(run_id)
+                if p:
+                    return Path(p["root_path"]), Path(p["qr_dir"]), p
+            if self.workspace_manager.projects:
+                p = self.workspace_manager.projects[0]
+                return Path(p["root_path"]), Path(p["qr_dir"]), p
+        return self.project_root, self.qr_dir, None
 
     def log_message(self, format: str, *args: Any) -> None:
         """Suppress default HTTP access logging to keep terminal output clean."""
         pass
 
     def _send_json(self, data: Any, status: int = 200) -> None:
-        payload = json.dumps(data, default=str).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            payload = json.dumps(data, default=str).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _send_text(self, text: str, content_type: str = "text/plain; charset=utf-8", status: int = 200) -> None:
-        payload = text.encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            payload = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _read_json(self) -> Dict[str, Any]:
         content_length = int(self.headers.get("Content-Length", 0))
@@ -374,40 +485,102 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_text("<h1>Runprint Dashboard Not Found</h1>", content_type="text/html", status=404)
             return
 
+        # 1.5. API: Workspace state and project list
+        if path == "/api/workspace":
+            if self.workspace_manager:
+                self.workspace_manager.refresh_projects()
+                self._send_json({
+                    "is_workspace": True,
+                    "workspace_root": str(self.workspace_manager.workspace_root),
+                    "projects": self.workspace_manager.projects,
+                })
+            else:
+                runs_count = 0
+                runs_dir = self.qr_dir / "runs"
+                if runs_dir.is_dir():
+                    try:
+                        runs_count = len([d for d in runs_dir.iterdir() if d.is_dir() and (d / "manifest.json").is_file()])
+                    except Exception:
+                        pass
+                p_info = {
+                    "id": f"proj_{self.project_root.name}",
+                    "name": self.project_root.name,
+                    "root_path": str(self.project_root),
+                    "qr_dir": str(self.qr_dir),
+                    "runs_count": runs_count,
+                }
+                self._send_json({
+                    "is_workspace": False,
+                    "workspace_root": str(self.project_root),
+                    "projects": [p_info],
+                })
+            return
+
         # 2. API: List all runs
         if path == "/api/runs":
-            index = RunIndex(self.qr_dir / "index.sqlite")
-            index.reconcile_active_runs()
-
-            # Fast auto-sync: detect if runs on disk differ from SQLite count
-            runs_dir = self.qr_dir / "runs"
-            if runs_dir.is_dir():
-                try:
-                    disk_dirs = [d for d in runs_dir.iterdir() if d.is_dir() and (d / "manifest.json").is_file()]
-                    with index._get_connection() as conn:
-                        cur = conn.execute("SELECT COUNT(*) FROM runs")
-                        db_count = cur.fetchone()[0]
-                    if len(disk_dirs) != db_count:
-                        index.sync_with_filesystem(self.qr_dir, prune=True)
-                except Exception:
-                    pass
-
+            proj_param = query.get("project", [None])[0]
             tag_filter = query.get("tag", [None])[0]
-            raw_runs = index.list_runs(limit=1000, tag=tag_filter, auto_reconcile=False)
 
-            # Enhance each run with manifest quick data if needed
-            runs = []
-            for r in raw_runs:
-                # Check active supervisor status
-                run_id = r["run_id"]
-                if r["status"] == "running":
-                    proc = self.supervisor.active_processes.get(run_id)
-                    if proc and proc.poll() is not None:
-                        # Process finished
+            if self.workspace_manager and (not proj_param or proj_param == "__all__"):
+                # Aggregation mode across all workspace projects
+                all_runs = []
+                for p in self.workspace_manager.projects:
+                    p_qr = Path(p["qr_dir"])
+                    p_index = RunIndex(p_qr / "index.sqlite")
+                    p_runs_dir = p_qr / "runs"
+                    try:
+                        p_index.reconcile_active_runs()
+                        if p_runs_dir.is_dir():
+                            disk_dirs = [d for d in p_runs_dir.iterdir() if d.is_dir() and (d / "manifest.json").is_file()]
+                            with p_index._get_connection() as conn:
+                                cur = conn.execute("SELECT COUNT(*) FROM runs")
+                                db_count = cur.fetchone()[0]
+                            if len(disk_dirs) != db_count:
+                                p_index.sync_with_filesystem(p_qr, prune=True)
+                    except Exception:
                         pass
-                runs.append(r)
-            self._send_json({"runs": runs})
-            return
+
+                    raw_runs = p_index.list_runs(limit=1000, tag=tag_filter, auto_reconcile=False)
+                    for r in raw_runs:
+                        run_dict = dict(r)
+                        run_dict["project_id"] = p["id"]
+                        run_dict["project_name"] = p["name"]
+                        run_dict["project_root"] = p["root_path"]
+                        run_dict["latest_metrics"] = get_run_latest_metrics(p_runs_dir / r["run_id"])
+                        all_runs.append(run_dict)
+
+                all_runs.sort(key=lambda x: str(x.get("started_at") or ""), reverse=True)
+                self._send_json({"runs": all_runs})
+                return
+            else:
+                target_root, target_qr, p_info = self._resolve_target_project(proj_param)
+                index = RunIndex(target_qr / "index.sqlite")
+                index.reconcile_active_runs()
+
+                runs_dir = target_qr / "runs"
+                if runs_dir.is_dir():
+                    try:
+                        disk_dirs = [d for d in runs_dir.iterdir() if d.is_dir() and (d / "manifest.json").is_file()]
+                        with index._get_connection() as conn:
+                            cur = conn.execute("SELECT COUNT(*) FROM runs")
+                            db_count = cur.fetchone()[0]
+                        if len(disk_dirs) != db_count:
+                            index.sync_with_filesystem(target_qr, prune=True)
+                    except Exception:
+                        pass
+
+                raw_runs = index.list_runs(limit=1000, tag=tag_filter, auto_reconcile=False)
+                runs = []
+                for r in raw_runs:
+                    run_dict = dict(r)
+                    if p_info:
+                        run_dict["project_id"] = p_info["id"]
+                        run_dict["project_name"] = p_info["name"]
+                        run_dict["project_root"] = p_info["root_path"]
+                    run_dict["latest_metrics"] = get_run_latest_metrics(runs_dir / r["run_id"])
+                    runs.append(run_dict)
+                self._send_json({"runs": runs})
+                return
 
         # 2.5. API: Check duplicate run & multi-dimensional provenance audit
         if path == "/api/runs/check-duplicate":
@@ -415,6 +588,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             if not cmd_str:
                 self._send_json({"is_duplicate": False, "match_type": "none"})
                 return
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0])
             try:
                 cmd_parts = shlex.split(cmd_str, posix=(sys.platform != "win32"))
             except Exception:
@@ -427,11 +601,11 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
 
             commit_sha = None
             is_dirty = False
-            if is_git_repository(self.project_root):
-                code, c_out = _run_git(["rev-parse", "HEAD"], self.project_root)
+            if is_git_repository(target_root):
+                code, c_out = _run_git(["rev-parse", "HEAD"], target_root)
                 if code == 0:
                     commit_sha = c_out.strip()
-                scode, s_out = _run_git(["status", "--porcelain"], self.project_root)
+                scode, s_out = _run_git(["status", "--porcelain"], target_root)
                 if scode == 0 and bool(s_out.strip()):
                     is_dirty = True
 
@@ -441,11 +615,11 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 git_dirty=is_dirty,
                 parameters=detected_pms,
             )
-            index = RunIndex(self.qr_dir / "index.sqlite")
+            index = RunIndex(target_qr / "index.sqlite")
             dup = index.find_duplicate_run(fp)
 
             if dup:
-                dup_storage = RunStorage(self.qr_dir, dup["run_id"])
+                dup_storage = RunStorage(target_qr, dup["run_id"])
                 dup_manifest = dup_storage.load_manifest() if dup_storage.manifest_path.exists() else None
                 self._send_json({
                     "is_duplicate": True,
@@ -481,7 +655,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 recent_candidates = index.find_runs_by_entrypoint(entrypoint_str, limit=5)
                 if recent_candidates:
                     cand = recent_candidates[0]
-                    cand_storage = RunStorage(self.qr_dir, cand["run_id"])
+                    cand_storage = RunStorage(target_qr, cand["run_id"])
                     cand_manifest = cand_storage.load_manifest() if cand_storage.manifest_path.exists() else None
                     if cand_manifest:
                         cand_commit = cand_manifest.git.commit if cand_manifest.git else None
@@ -525,9 +699,9 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                                         "label": "Parameter Sweep / Variant",
                                         "detail": f"{len(changed_params)} changed, {len(added_params)} added",
                                         "deltas": {
-                                            "changed": changed_params,
-                                            "added": added_params,
-                                            "removed": removed_params,
+                                             "changed": changed_params,
+                                             "added": added_params,
+                                             "removed": removed_params,
                                         },
                                     },
                                     "environment": {
@@ -581,7 +755,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         m_run = re.match(r"^/api/runs/([^/]+)$", path)
         if m_run:
             run_id = m_run.group(1)
-            storage = RunStorage(self.qr_dir, run_id)
+            target_root, target_qr, p_info = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
             if not storage.manifest_path.exists():
                 self._send_json({"error": "Run not found"}, status=404)
                 return
@@ -640,7 +815,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 entrypoint_val = manifest.entrypoint or extract_entrypoint(manifest.command)
                 sister_runs = []
                 if entrypoint_val:
-                    index = RunIndex(self.qr_dir / "index.sqlite")
+                    index = RunIndex(target_qr / "index.sqlite")
                     for r in index.list_runs(limit=500, auto_reconcile=False):
                         r_ep = r.get("entrypoint") or extract_entrypoint(r["command"].split())
                         if r_ep == entrypoint_val and r["run_id"] != manifest.run_id:
@@ -666,13 +841,40 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                     except Exception:
                         model_stats = {}
 
-                self._send_json({
+                notes_log = []
+                if storage.notes_path.is_file():
+                    try:
+                        for line in storage.notes_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                            line_str = line.strip()
+                            if line_str:
+                                n_item = json.loads(line_str)
+                                if "iso_time" not in n_item and "timestamp" in n_item:
+                                    try:
+                                        n_item["iso_time"] = datetime.fromtimestamp(n_item["timestamp"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                                    except Exception:
+                                        pass
+                                notes_log.append(n_item)
+                    except Exception:
+                        pass
+
+                has_eval = (
+                    storage.confusion_matrix_path.exists()
+                    or storage.classification_report_path.exists()
+                    or storage.tables_path.exists()
+                )
+                has_code = (
+                    storage.code_manifest_path.exists()
+                    or (storage.code_dir.is_dir() and any(storage.code_dir.iterdir()))
+                )
+
+                resp_payload = {
                     "manifest": json.loads(manifest.to_json()),
                     "model_stats": model_stats,
                     "artifacts": artifacts_list,
                     "packages_lock_content": packages_lock_content,
                     "packages_direct_content": packages_direct_content,
                     "sister_runs": sister_runs,
+                    "notes_log": notes_log,
                     "restorability": {
                         "score": score_rep.score,
                         "status": score_rep.status,
@@ -681,7 +883,16 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                         "actions": score_rep.recommendations,
                     },
                     "is_running": is_alive,
-                })
+                    "has_eval": has_eval,
+                    "has_code": has_code,
+                }
+                if p_info:
+                    resp_payload["project"] = {
+                        "id": p_info["id"],
+                        "name": p_info["name"],
+                        "root_path": p_info["root_path"],
+                    }
+                self._send_json(resp_payload)
             except Exception as e:
                 self._send_json({"error": str(e)}, status=500)
             return
@@ -690,7 +901,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         m_logs = re.match(r"^/api/runs/([^/]+)/logs$", path)
         if m_logs:
             run_id = m_logs.group(1)
-            storage = RunStorage(self.qr_dir, run_id)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
             stdout_txt = storage.stdout_path.read_text(encoding="utf-8", errors="replace") if storage.stdout_path.exists() else ""
             stderr_txt = storage.stderr_path.read_text(encoding="utf-8", errors="replace") if storage.stderr_path.exists() else ""
             self._send_json({"stdout": stdout_txt, "stderr": stderr_txt})
@@ -700,7 +912,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         m_metrics = re.match(r"^/api/runs/([^/]+)/metrics$", path)
         if m_metrics:
             run_id = m_metrics.group(1)
-            storage = RunStorage(self.qr_dir, run_id)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
             metrics_list = []
             main_keys: List[str] = []
             if storage.metrics_path.exists():
@@ -722,11 +935,112 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"metrics": metrics_list, "main_keys": main_keys})
             return
 
+        # 5.5. API: Run evaluation artifacts (Phase 2)
+        m_eval = re.match(r"^/api/runs/([^/]+)/eval$", path)
+        if m_eval:
+            run_id = m_eval.group(1)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
+            eval_data: Dict[str, Any] = {
+                "has_eval": False,
+                "confusion_matrix": None,
+                "classification_report": None,
+                "tables": [],
+            }
+            if storage.confusion_matrix_path.exists():
+                try:
+                    eval_data["confusion_matrix"] = json.loads(storage.confusion_matrix_path.read_text(encoding="utf-8"))
+                    eval_data["has_eval"] = True
+                except Exception:
+                    pass
+            if storage.classification_report_path.exists():
+                try:
+                    eval_data["classification_report"] = json.loads(storage.classification_report_path.read_text(encoding="utf-8"))
+                    eval_data["has_eval"] = True
+                except Exception:
+                    pass
+            if storage.tables_path.exists():
+                try:
+                    eval_data["tables"] = json.loads(storage.tables_path.read_text(encoding="utf-8"))
+                    if eval_data["tables"]:
+                        eval_data["has_eval"] = True
+                except Exception:
+                    pass
+            self._send_json(eval_data)
+            return
+
+        # 5.6. API: Run minimal code footprint
+        m_code = re.match(r"^/api/runs/([^/]+)/code$", path)
+        if m_code:
+            run_id = m_code.group(1)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
+            code_data: Dict[str, Any] = {
+                "has_code": False,
+                "entrypoint": None,
+                "total_files": 0,
+                "total_bytes": 0,
+                "files": [],
+                "external_imports": [],
+            }
+            if storage.code_manifest_path.exists():
+                try:
+                    data = json.loads(storage.code_manifest_path.read_text(encoding="utf-8"))
+                    code_data.update(data)
+                    code_data["has_code"] = True
+                except Exception:
+                    pass
+            elif storage.code_dir.is_dir():
+                flist = []
+                tb = 0
+                for f in sorted(storage.code_dir.rglob("*")):
+                    if f.is_file():
+                        rel = str(f.relative_to(storage.code_dir)).replace("\\", "/")
+                        sz = f.stat().st_size
+                        tb += sz
+                        flist.append({"path": rel, "size": sz, "sha256": ""})
+                if flist:
+                    code_data["has_code"] = True
+                    code_data["total_files"] = len(flist)
+                    code_data["total_bytes"] = tb
+                    code_data["files"] = flist
+
+            self._send_json(code_data)
+            return
+
+        # 5.7. API: Download Standalone Reproducibility Bundle ZIP
+        m_bundle = re.match(r"^/api/runs/([^/]+)/bundle$", path)
+        if m_bundle:
+            run_id = m_bundle.group(1)
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
+            if not storage.manifest_path.exists():
+                self._send_text("Run not found", status=404)
+                return
+            try:
+                manifest = storage.load_manifest()
+                from qr.bundle import create_reproducibility_bundle
+                bundle_zip = storage.run_dir / f"bundle_{run_id}.zip"
+                create_reproducibility_bundle(manifest, target_root, storage.run_dir, output_zip_path=bundle_zip)
+                zip_bytes = bundle_zip.read_bytes()
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="bundle_{run_id}.zip"')
+                self.send_header("Content-Length", str(len(zip_bytes)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(zip_bytes)
+            except Exception as e:
+                self._send_text(f"Failed to generate bundle: {e}", status=500)
+            return
+
         # 6. API: Run git diff
         m_diff = re.match(r"^/api/runs/([^/]+)/diff$", path)
         if m_diff:
             run_id = m_diff.group(1)
-            storage = RunStorage(self.qr_dir, run_id)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
             diff_text = ""
             if storage.git_diff_path.exists():
                 diff_text = storage.git_diff_path.read_text(encoding="utf-8", errors="replace")
@@ -737,7 +1051,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         m_pkgs = re.match(r"^/api/runs/([^/]+)/packages$", path)
         if m_pkgs:
             run_id = m_pkgs.group(1)
-            storage = RunStorage(self.qr_dir, run_id)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
             packages_lock_content = ""
             if storage.manifest_path.exists():
                 try:
@@ -756,7 +1071,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         if m_rep:
             run_id = m_rep.group(1)
             fmt = query.get("format", ["markdown"])[0]
-            storage = RunStorage(self.qr_dir, run_id)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
             if not storage.manifest_path.exists():
                 self._send_text("Run not found", status=404)
                 return
@@ -771,22 +1087,58 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
 
         # 8. API: Discover runnable scripts
         if path == "/api/scripts":
-            res = discover_runnable_scripts(self.project_root, self.qr_dir)
-            self._send_json(res)
-            return
+            proj_param = query.get("project", [None])[0]
+            if self.workspace_manager and (not proj_param or proj_param == "__all__"):
+                all_recent = []
+                all_project = []
+                projects_data = {}
+                for p in self.workspace_manager.projects:
+                    p_root = Path(p["root_path"])
+                    p_qr = Path(p["qr_dir"])
+                    res = discover_runnable_scripts(p_root, p_qr)
+                    for s in res.get("recent", []):
+                        s_copy = dict(s)
+                        s_copy["project_name"] = p["name"]
+                        s_copy["project_id"] = p["id"]
+                        all_recent.append(s_copy)
+                    for s in res.get("project", []):
+                        s_copy = dict(s)
+                        s_copy["project_name"] = p["name"]
+                        s_copy["project_id"] = p["id"]
+                        all_project.append(s_copy)
+                    projects_data[p["name"]] = res
+                self._send_json({
+                    "recent": all_recent,
+                    "project": all_project,
+                    "projects": projects_data,
+                })
+                return
+            else:
+                target_root, target_qr, p_info = self._resolve_target_project(proj_param)
+                res = discover_runnable_scripts(target_root, target_qr)
+                if p_info:
+                    for s in res.get("recent", []):
+                        s["project_name"] = p_info["name"]
+                        s["project_id"] = p_info["id"]
+                    for s in res.get("project", []):
+                        s["project_name"] = p_info["name"]
+                        s["project_id"] = p_info["id"]
+                self._send_json(res)
+                return
 
         # 9. API: Inspect script & merge parameters
         if path == "/api/scripts/inspect":
             script_rel = query.get("path", [""])[0]
             base_run_id = query.get("base_run_id", [None])[0]
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=base_run_id)
 
             script_path = Path(script_rel)
             if not script_path.is_absolute():
-                script_path = self.project_root / script_path
+                script_path = target_root / script_path
 
             base_params = {}
             if base_run_id:
-                storage = RunStorage(self.qr_dir, base_run_id)
+                storage = RunStorage(target_qr, base_run_id)
                 if storage.manifest_path.exists():
                     try:
                         mf = storage.load_manifest()
@@ -811,8 +1163,10 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Missing run_a or run_b parameter"}, status=400)
                 return
 
-            storage_a = RunStorage(self.qr_dir, run_a)
-            storage_b = RunStorage(self.qr_dir, run_b)
+            _, qr_a, _ = self._resolve_target_project(query.get("project_a", [None])[0], run_id=run_a)
+            _, qr_b, _ = self._resolve_target_project(query.get("project_b", [None])[0], run_id=run_b)
+            storage_a = RunStorage(qr_a, run_a)
+            storage_b = RunStorage(qr_b, run_b)
             if not storage_a.manifest_path.exists() or not storage_b.manifest_path.exists():
                 self._send_json({"error": "One or both runs not found"}, status=404)
                 return
@@ -903,7 +1257,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         m_stream = re.match(r"^/api/stream/([^/]+)$", path)
         if m_stream:
             run_id = m_stream.group(1)
-            storage = RunStorage(self.qr_dir, run_id)
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
 
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -1024,21 +1379,74 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
+        query = urllib.parse.parse_qs(parsed_url.query)
 
         # 0. API: Sync SQLite cache with filesystem
         if path == "/api/sync":
-            index = RunIndex(self.qr_dir / "index.sqlite")
-            report = index.sync_with_filesystem(self.qr_dir, prune=True)
-            self._send_json({
-                "status": "success",
-                "scanned_disk": report.scanned_disk,
-                "already_indexed": report.already_indexed,
-                "added": report.added,
-                "updated": report.updated,
-                "pruned": report.pruned,
-                "scored": report.scored,
-                "total_changes": report.total_changes,
-            })
+            proj_param = query.get("project", [None])[0]
+            if self.workspace_manager and (not proj_param or proj_param == "__all__"):
+                total_rep = {
+                    "scanned_disk": 0,
+                    "already_indexed": 0,
+                    "added": 0,
+                    "updated": 0,
+                    "pruned": 0,
+                    "scored": 0,
+                    "total_changes": 0,
+                }
+                for p in self.workspace_manager.projects:
+                    p_qr = Path(p["qr_dir"])
+                    index = RunIndex(p_qr / "index.sqlite")
+                    rep = index.sync_with_filesystem(p_qr, prune=True)
+                    for k in total_rep:
+                        total_rep[k] += getattr(rep, k, 0)
+                self._send_json({"status": "success", **total_rep})
+                return
+            else:
+                target_root, target_qr, _ = self._resolve_target_project(proj_param)
+                index = RunIndex(target_qr / "index.sqlite")
+                report = index.sync_with_filesystem(target_qr, prune=True)
+                self._send_json({
+                    "status": "success",
+                    "scanned_disk": report.scanned_disk,
+                    "already_indexed": report.already_indexed,
+                    "added": report.added,
+                    "updated": report.updated,
+                    "pruned": report.pruned,
+                    "scored": report.scored,
+                    "total_changes": report.total_changes,
+                })
+                return
+
+        # 0.5. API: Append dynamic research note to run
+        m_add_note = re.match(r"^/api/runs/([^/]+)/notes$", path)
+        if m_add_note:
+            run_id = m_add_note.group(1)
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
+            if not storage.manifest_path.exists():
+                self._send_json({"error": "Run not found"}, status=404)
+                return
+            body = self._read_json()
+            note_text = body.get("text", "").strip()
+            note_tag = body.get("tag", "").strip()
+            if not note_text:
+                self._send_json({"error": "Note text is required"}, status=400)
+                return
+
+            item = {
+                "timestamp": time.time(),
+                "text": note_text,
+                "tag": note_tag or "user",
+                "iso_time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            try:
+                storage.init_run_dir()
+                with open(storage.notes_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(item) + "\n")
+                self._send_json({"success": True, "note": item})
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
             return
 
         # 1. API: Launch new run
@@ -1053,6 +1461,9 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             tags = body.get("tags", [])
             notes = body.get("notes")
             parent = body.get("parent")
+            proj_param = body.get("project")
+
+            target_root, target_qr, _ = self._resolve_target_project(proj_param, run_id=parent)
 
             run_id = self.supervisor.launch_run(
                 command_str=command,
@@ -1060,15 +1471,63 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 tags=tags,
                 notes=notes,
                 parent=parent,
+                project_root=target_root,
+                qr_dir=target_qr,
             )
             self._send_json({"run_id": run_id, "status": "running"})
+            return
+
+        # 1.5. API: Fork run (Code Time-Machine)
+        m_fork = re.match(r"^/api/runs/([^/]+)/fork$", path)
+        if m_fork:
+            run_id = m_fork.group(1)
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
+            if not storage.manifest_path.exists():
+                self._send_json({"error": "Run not found"}, status=404)
+                return
+            body = self._read_json()
+            branch_name = body.get("branch_name") or None
+            force = bool(body.get("force", False))
+
+            try:
+                manifest = storage.load_manifest()
+                from qr.time_machine import fork_run_to_workspace
+                res = fork_run_to_workspace(
+                    manifest,
+                    target_root,
+                    storage.run_dir,
+                    branch_name=branch_name,
+                    force=force,
+                )
+                self._send_json(res, status=200 if res["success"] else 400)
+            except Exception as e:
+                self._send_json({"error": str(e), "success": False}, status=500)
+            return
+
+        # 1.6. API: Check workspace safety for fork
+        m_safety = re.match(r"^/api/runs/([^/]+)/fork-safety$", path)
+        if m_safety:
+            run_id = m_safety.group(1)
+            target_root, _, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            try:
+                from qr.time_machine import check_workspace_safety
+                is_safe, msg, dirty_files = check_workspace_safety(target_root)
+                self._send_json({
+                    "is_safe": is_safe,
+                    "message": msg,
+                    "dirty_files": dirty_files,
+                })
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
             return
 
         # 2. API: Rerun experiment
         m_rerun = re.match(r"^/api/runs/([^/]+)/rerun$", path)
         if m_rerun:
             parent_run_id = m_rerun.group(1)
-            storage = RunStorage(self.qr_dir, parent_run_id)
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=parent_run_id)
+            storage = RunStorage(target_qr, parent_run_id)
             if not storage.manifest_path.exists():
                 self._send_json({"error": "Parent run not found"}, status=404)
                 return
@@ -1083,7 +1542,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             # Run preflight
             preflight = run_rerun_preflight(
                 manifest=manifest,
-                repo_root=self.project_root,
+                repo_root=target_root,
                 run_dir=storage.run_dir,
                 allow_dataset_mismatch=allow_dataset_mismatch,
                 allow_env_mismatch=allow_env_mismatch,
@@ -1115,6 +1574,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 cwd=manifest.cwd,
                 tags=manifest.tags,
                 parent=parent_run_id,
+                project_root=target_root,
+                qr_dir=target_qr,
             )
             self._send_json({"run_id": next_run_id, "preflight": preflight_dict})
             return
@@ -1123,7 +1584,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         m_abort = re.match(r"^/api/runs/([^/]+)/abort$", path)
         if m_abort:
             run_id = m_abort.group(1)
-            ok = self.supervisor.abort_run(run_id)
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            ok = self.supervisor.abort_run(run_id, qr_dir=target_qr)
             self._send_json({"success": ok})
             return
 
@@ -1132,12 +1594,14 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
+        query = urllib.parse.parse_qs(parsed_url.query)
 
         # Update metadata (notes, tags)
         m_meta = re.match(r"^/api/runs/([^/]+)/metadata$", path)
         if m_meta:
             run_id = m_meta.group(1)
-            storage = RunStorage(self.qr_dir, run_id)
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
+            storage = RunStorage(target_qr, run_id)
             if not storage.manifest_path.exists():
                 self._send_json({"error": "Run not found"}, status=404)
                 return
@@ -1150,7 +1614,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 manifest.tags = [str(t) for t in body["tags"]]
 
             storage.save_manifest(manifest)
-            db_path = self.qr_dir / "index.sqlite"
+            db_path = target_qr / "index.sqlite"
             RunIndex(db_path).upsert_run(manifest)
 
             self._send_json({"success": True, "notes": manifest.notes, "tags": manifest.tags})
@@ -1161,14 +1625,16 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
+        query = urllib.parse.parse_qs(parsed_url.query)
 
         m_del = re.match(r"^/api/runs/([^/]+)$", path)
         if m_del:
             run_id = m_del.group(1)
+            target_root, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=run_id)
             # Abort if running
-            self.supervisor.abort_run(run_id)
+            self.supervisor.abort_run(run_id, qr_dir=target_qr)
 
-            storage = RunStorage(self.qr_dir, run_id)
+            storage = RunStorage(target_qr, run_id)
             if storage.run_dir.exists():
                 try:
                     shutil.rmtree(storage.run_dir)
@@ -1176,7 +1642,7 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": f"Failed to delete files: {e}"}, status=500)
                     return
 
-            db_path = self.qr_dir / "index.sqlite"
+            db_path = target_qr / "index.sqlite"
             RunIndex(db_path).delete_run(run_id)
             self._send_json({"success": True, "deleted_run_id": run_id})
             return
@@ -1189,12 +1655,15 @@ def create_server(
     port: int = 8765,
     project_root: Optional[Path] = None,
     qr_dir: Optional[Path] = None,
+    max_port_attempts: int = 20,
+    workspace_manager: Optional[Any] = None,
+    is_workspace: bool = False,
 ) -> ThreadingHTTPServer:
-    """Instantiate and configure the ThreadingHTTPServer for Runprint UI."""
+    """Instantiate and configure the ThreadingHTTPServer for Runprint UI with auto-port fallback."""
     root = project_root or find_project_root() or Path.cwd()
     q_dir = qr_dir or get_qr_dir(root)
 
-    supervisor = ProcessSupervisor(root, q_dir)
+    supervisor = ProcessSupervisor(root, q_dir, workspace_manager=workspace_manager)
     static_file = Path(__file__).parent / "static" / "index.html"
 
     # Inject dependencies into handler class
@@ -1205,7 +1674,34 @@ def create_server(
     BoundHandler.project_root = root
     BoundHandler.qr_dir = q_dir
     BoundHandler.static_file_path = static_file
+    BoundHandler.workspace_manager = workspace_manager
+    BoundHandler.is_workspace = is_workspace
 
-    server = ThreadingHTTPServer((host, port), BoundHandler)
+    class RunprintServer(ThreadingHTTPServer):
+        allow_reuse_address = False
+
+        def handle_error(self, request, client_address):
+            exc_type, exc_val, _ = sys.exc_info()
+            if exc_type in (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                # Suppress harmless client disconnects / tab closes
+                return
+            super().handle_error(request, client_address)
+
+    server = None
+    if port == 0:
+        server = RunprintServer((host, 0), BoundHandler)
+    else:
+        last_err = None
+        for p in range(port, port + max_port_attempts):
+            try:
+                server = RunprintServer((host, p), BoundHandler)
+                break
+            except OSError as e:
+                last_err = e
+                continue
+        if server is None:
+            raise last_err or OSError(f"Could not bind to any port in range {port}-{port + max_port_attempts}")
+
     server.daemon_threads = True
     return server
+

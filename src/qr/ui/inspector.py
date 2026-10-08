@@ -288,65 +288,98 @@ def _extract_script_from_command(command: str, project_root: Path) -> Optional[s
     return None
 
 
+_script_discovery_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
 def discover_runnable_scripts(
     project_root: Path,
     qr_dir: Path,
+    max_depth: int = 3,
+    max_scripts: int = 80,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
     Find scripts that can be executed:
       1. 'recent': Scripts previously executed in recorded runs (ordered by recency).
       2. 'project': Discoverable Python scripts in the workspace.
+    Optimized with max_depth limit, chunked static detection, and 5-second TTL cache.
     """
+    import time
+    cache_key = f"{project_root.resolve()}::{qr_dir.resolve() if qr_dir else ''}"
+    now = time.time()
+    if cache_key in _script_discovery_cache:
+        cached_time, cached_result = _script_discovery_cache[cache_key]
+        if now - cached_time < 5.0:
+            return cached_result
+
     recent_scripts: List[Dict[str, Any]] = []
     project_scripts: List[Dict[str, Any]] = []
     seen_recent_paths: Set[str] = set()
 
     # 1. Discover from run history
-    runs_dir = qr_dir / "runs"
-    if runs_dir.is_dir():
-        from qr.manifest import RunManifest
-        # Inspect runs
-        manifest_files = list(runs_dir.glob("*/manifest.json"))
-        # Sort by mtime desc
-        manifest_files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
-
-        for mf in manifest_files[:30]:
+    if qr_dir:
+        runs_dir = qr_dir / "runs"
+        if runs_dir.is_dir():
+            from qr.manifest import RunManifest
             try:
-                m = RunManifest.from_file(mf)
-                cmd = " ".join(m.command) if isinstance(m.command, list) else str(m.command)
-                script_rel = _extract_script_from_command(cmd, project_root)
-                if script_rel and script_rel not in seen_recent_paths:
-                    seen_recent_paths.add(script_rel)
-                    recent_scripts.append({
-                        "path": script_rel,
-                        "name": Path(script_rel).name,
-                        "last_run_id": m.run_id,
-                        "last_command": cmd,
-                        "timestamp": m.timestamps.started_at,
-                    })
-            except Exception:
-                continue
+                manifest_files = list(runs_dir.glob("*/manifest.json"))
+                manifest_files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
 
-    # 2. Discover project scripts
+                for mf in manifest_files[:30]:
+                    try:
+                        m = RunManifest.from_file(mf)
+                        cmd = " ".join(m.command) if isinstance(m.command, list) else str(m.command)
+                        script_rel = _extract_script_from_command(cmd, project_root)
+                        if script_rel and script_rel not in seen_recent_paths:
+                            seen_recent_paths.add(script_rel)
+                            recent_scripts.append({
+                                "path": script_rel,
+                                "name": Path(script_rel).name,
+                                "last_run_id": m.run_id,
+                                "last_command": cmd,
+                                "timestamp": m.timestamps.started_at,
+                            })
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+
+    # 2. Discover project scripts with max_depth and early bailout
     skip_dirs = {
         ".git", ".qr", ".venv", "venv", "env", "site-packages",
         "__pycache__", "tests", "build", "dist", "node_modules",
         ".gemini", ".agents", ".pytest_cache", ".ruff_cache",
+        ".idea", ".vscode", ".tox", "cache", ".cache",
+        "output", "outputs", "checkpoints", "wandb", "data", "dataset", "datasets", "runs", "logs",
     }
 
     seen_project_paths: Set[str] = set()
 
     for root, dirs, files in os.walk(project_root):
+        # Depth check relative to project_root
+        try:
+            rel_root = Path(root).resolve().relative_to(project_root.resolve())
+            depth = len(rel_root.parts)
+        except Exception:
+            depth = 0
+
+        if depth >= max_depth:
+            dirs[:] = []
+            continue
+
         # Filter directories in-place
         dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
 
         for file in files:
+            if len(project_scripts) >= max_scripts:
+                dirs[:] = []
+                break
+
             if not file.endswith(".py") or file.startswith("."):
                 continue
             full_path = Path(root) / file
             try:
-                rel_path = str(full_path.relative_to(project_root)).replace("\\", "/")
-            except ValueError:
+                rel_path = str(full_path.resolve().relative_to(project_root.resolve())).replace("\\", "/")
+            except Exception:
                 rel_path = str(full_path).replace("\\", "/")
 
             if rel_path in seen_project_paths:
@@ -354,13 +387,22 @@ def discover_runnable_scripts(
 
             # Check if file has __main__ or appears to be a runnable entrypoint
             is_runnable = False
-            if "scripts" in rel_path.lower() or Path(root) == project_root:
+            if "scripts" in rel_path.lower() or Path(root).resolve() == project_root.resolve():
                 is_runnable = True
             else:
                 try:
-                    content = full_path.read_text(encoding="utf-8", errors="ignore")
-                    if "__main__" in content or "argparse" in content or "click" in content:
+                    # Fast scan head (8KB) and tail (4KB) instead of entire file
+                    file_size = full_path.stat().st_size
+                    with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                        head = f.read(8192)
+                    if "__main__" in head or "argparse" in head or "click" in head:
                         is_runnable = True
+                    elif file_size > 8192:
+                        with open(full_path, "rb") as f:
+                            f.seek(max(0, file_size - 4096))
+                            tail = f.read().decode("utf-8", errors="ignore")
+                        if "__main__" in tail:
+                            is_runnable = True
                 except Exception:
                     pass
 
@@ -372,10 +414,15 @@ def discover_runnable_scripts(
                     "is_recent": rel_path in seen_recent_paths,
                 })
 
+        if len(project_scripts) >= max_scripts:
+            break
+
     # Sort project scripts alphabetically by relative path
     project_scripts.sort(key=lambda s: s["path"].lower())
 
-    return {
+    result = {
         "recent": recent_scripts,
         "project": project_scripts,
     }
+    _script_discovery_cache[cache_key] = (now, result)
+    return result
