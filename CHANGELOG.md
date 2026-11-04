@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.13] - 2026-11-05
+
+### Added
+- **Intelligent CUDA Anomaly & Swallowed Failure Scanner**:
+  - Automatically inspects the trailing tail of execution logs (zero RAM bloat, <5ms) upon run completion.
+  - Detects swallowed CUDA fatal errors and silent crashes where user training loops or queue runners caught `except Exception:` without re-raising or setting a non-zero OS exit code.
+  - Recognized fatal patterns:
+    - CUDA Out of Memory (`torch.OutOfMemoryError`, `CUDA out of memory`)
+    - CUDA Kernel Launch Timeout (`CUDA_ERROR_LAUNCH_TIMEOUT`, `the launch timed out`)
+    - CUDA Launch Failure & Internal Assertions (`device-side assert triggered`, `an illegal memory access was encountered`)
+    - CUBLAS / cuDNN runtime errors (`CUBLAS_STATUS_EXECUTION_FAILED`, `CUDNN_STATUS_INTERNAL_ERROR`)
+    - PyTorch DDP / NCCL collective communication timeouts (`NCCL watchdog thread detected failure`, `Watchdog caught collective operation timeout`)
+    - Segmentation faults, core dumps, and uncaught fatal Python tracebacks.
+  - Overrides run status from false `completed` to `failed`.
+  - Captures exact error message in `manifest.error_reason` and SQLite `runs.error_reason`.
+  - Added CLI flag `--ignore-log-errors` to `qr run` to preserve OS exit code if log matches are intentional.
+  - CLI `qr show`: Displays prominent `Failure Cause` and red error banner when run failed due to log anomaly.
+  - CLI `qr doctor --fix`: Automatically scans historical runs in `.qr/index.sqlite`, discovers swallowed errors, repairs run status to `failed`, updates `error_reason`, and recalculates restorability score.
+  - Web UI: Shows status badges `failed (exit=0 override)`, warning icons in table views, and full anomaly detail banner on the run overview page.
+
+---
+
 ## [Unreleased]
 
 ### Added

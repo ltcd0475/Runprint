@@ -37,6 +37,7 @@ from rich.text import Text
 
 from qr import __version__
 from qr.bundle import create_reproducibility_bundle, unpack_reproducibility_bundle
+from qr.error_detector import scan_logs_for_fatal_errors
 from qr.manifest import (
     ArtifactItem,
     DatasetInput,
@@ -209,6 +210,7 @@ def extract_cli_parameters(cmd_list: List[str]):
 @click.option("--run-id", "run_id_override", default=None, hidden=True, help="Specific run ID to use")
 @click.option("--notes", default=None, help="Initial notes for the run")
 @click.option("--force", is_flag=True, default=False, help="Bypass duplicate execution warnings and force new run")
+@click.option("--ignore-log-errors", is_flag=True, default=False, help="Do not override exit code 0 even if fatal CUDA/OOM errors are found in logs")
 def run(
     command: tuple,
     tag: tuple,
@@ -218,6 +220,7 @@ def run(
     run_id_override: Optional[str] = None,
     notes: Optional[str] = None,
     force: bool = False,
+    ignore_log_errors: bool = False,
 ):
     """Execute a command, stream logs, and capture reproducible provenance.
     
@@ -516,8 +519,19 @@ def run(
     manifest.duration_seconds = exec_result.duration_seconds
     manifest.exit_code = exec_result.exit_code
 
+    # Intelligent Failure Scanner: detect swallowed CUDA/OOM/segfault exceptions despite exit code 0
+    fatal_log_match = None
+    if not ignore_log_errors:
+        try:
+            fatal_log_match = scan_logs_for_fatal_errors(storage.stderr_path, storage.stdout_path)
+        except Exception:
+            pass
+
     if exec_result.interrupted:
         manifest.status = "interrupted"
+    elif fatal_log_match:
+        manifest.status = "failed"
+        manifest.error_reason = fatal_log_match.summary
     elif exec_result.exit_code == 0:
         manifest.status = "completed"
     else:
@@ -539,6 +553,21 @@ def run(
     db_path = qr_dir / "index.sqlite"
     index = RunIndex(db_path)
     index.upsert_run(manifest)
+
+    if fatal_log_match:
+        console.print(
+            Panel(
+                f"[bold red]FATAL LOG ERROR DETECTED (Exit Code 0 Overridden)[/bold red]\n\n"
+                f"[bold white]Category:[/bold white] [yellow]{fatal_log_match.category}[/yellow]\n"
+                f"[bold white]Details:[/bold white]  [red]{fatal_log_match.matched_text}[/red]\n"
+                f"[bold white]Source:[/bold white]   [cyan]{fatal_log_match.source_file}[/cyan]"
+                + (f" (approx line {fatal_log_match.line_number})" if fatal_log_match.line_number else "") + "\n\n"
+                f"[dim]The script exited with OS code 0 (likely caught by try-except), but a fatal failure occurred.[/dim]\n"
+                f"[bold yellow]Run status automatically marked as FAILED.[/bold yellow]",
+                title="[bold red]⚠️ Execution Failure Override[/bold red]",
+                border_style="red",
+            )
+        )
 
     status_color = "green" if manifest.status == "completed" else "red"
     score_msg = ""
@@ -677,6 +706,8 @@ def show(run_id: str):
 
     content = []
     content.append(f"[bold]Status:[/bold]       [{st_color}]{st}[/{st_color}] ({exit_desc})")
+    if getattr(manifest, "error_reason", None):
+        content.append(f"[bold red]Failure Cause:[/bold red] [yellow]{manifest.error_reason}[/yellow]")
     content.append(f"[bold]Started:[/bold]      {started_str}")
     content.append(f"[bold]Ended:[/bold]        {ended_str}")
     content.append(f"[bold]Duration:[/bold]     {dur_str}")
@@ -1083,8 +1114,41 @@ def doctor(fix: bool):
     else:
         table.add_row("Restorability Scores", "[green][OK][/green]", "All runs scored")
 
+    # 5. Check for Swallowed Fatal Errors (Completed runs with fatal CUDA/OOM logs)
+    swallowed_error_runs = []
+    for r in runs:
+        if r.status == "completed" and r.exit_code == 0:
+            storage = RunStorage(qr_dir, r.run_id)
+            match = scan_logs_for_fatal_errors(storage.stderr_path, storage.stdout_path)
+            if match:
+                swallowed_error_runs.append((r, match))
+
+    if swallowed_error_runs:
+        st_color = "[yellow]REPAIRED[/yellow]" if fix else "[red][FATAL LOGS][/red]"
+        table.add_row(
+            "Execution Integrity",
+            st_color,
+            f"Found {len(swallowed_error_runs)} run(s) marked completed with fatal CUDA/OOM errors",
+        )
+        if fix:
+            from qr.scoring import calculate_restorability_score
+            for r, match in swallowed_error_runs:
+                r.status = "failed"
+                r.error_reason = match.summary
+                storage = RunStorage(qr_dir, r.run_id)
+                try:
+                    report = calculate_restorability_score(r, storage.run_dir)
+                    r.restorability_score = report.score
+                    r.restorability_status = report.status
+                except Exception:
+                    pass
+                storage.save_manifest(r)
+                index.upsert_run(r)
+    else:
+        table.add_row("Execution Integrity", "[green][OK][/green]", "Zero swallowed CUDA/OOM errors in completed runs")
+
     console.print(table)
-    if not fix and (orphaned_runs or len(indexed_rows) != len(runs) or missing_scores):
+    if not fix and (orphaned_runs or len(indexed_rows) != len(runs) or missing_scores or swallowed_error_runs):
         console.print("\n[yellow]Run [bold]qr doctor --fix[/bold] to auto-repair these issues.[/yellow]")
 
 

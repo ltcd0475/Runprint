@@ -362,6 +362,11 @@ def calculate_restorability_score(
     else:
         status = "LOW_RESTORABILITY"
 
+    if getattr(manifest, "error_reason", None):
+        recommendations.append(f"Execution failed with runtime/hardware error ({manifest.error_reason}). Resolve underlying error before reproducing.")
+        if status == "HIGHLY_RESTORABLE":
+            status = "PARTIALLY_RESTORABLE"
+
     return RestorabilityReport(
         score=total_score,
         status=status,

@@ -65,7 +65,8 @@ class RunIndex:
                     git_branch TEXT,
                     git_dirty INTEGER,
                     tags TEXT,
-                    cwd TEXT NOT NULL
+                    cwd TEXT NOT NULL,
+                    error_reason TEXT
                 )
                 """
             )
@@ -84,6 +85,8 @@ class RunIndex:
                 conn.execute("ALTER TABLE runs ADD COLUMN entrypoint TEXT")
             if "fingerprint" not in cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN fingerprint TEXT")
+            if "error_reason" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN error_reason TEXT")
             conn.commit()
 
     def upsert_run(self, manifest: RunManifest) -> None:
@@ -92,6 +95,7 @@ class RunIndex:
         resolved_pid = getattr(manifest, "pid", None) or (manifest.runtime.pid if manifest.runtime else None)
         entrypoint = getattr(manifest, "entrypoint", None) or extract_entrypoint(manifest.command)
         fingerprint = getattr(manifest, "execution_fingerprint", None)
+        error_reason = getattr(manifest, "error_reason", None)
 
         with self._get_connection() as conn:
             conn.execute(
@@ -99,8 +103,8 @@ class RunIndex:
                 INSERT OR REPLACE INTO runs (
                     run_id, parent_run_id, status, command, started_at, finished_at,
                     duration_seconds, exit_code, git_commit, git_branch, git_dirty, tags, cwd,
-                    restorability_score, restorability_status, pid, entrypoint, fingerprint
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    restorability_score, restorability_status, pid, entrypoint, fingerprint, error_reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     manifest.run_id,
@@ -121,6 +125,7 @@ class RunIndex:
                     resolved_pid,
                     entrypoint,
                     fingerprint,
+                    error_reason,
                 ),
             )
             conn.commit()
@@ -220,7 +225,7 @@ class RunIndex:
                     """
                     SELECT run_id, parent_run_id, status, command, started_at, finished_at,
                            duration_seconds, exit_code, git_commit, git_dirty, tags,
-                           restorability_score, restorability_status, pid, entrypoint, fingerprint
+                           restorability_score, restorability_status, pid, entrypoint, fingerprint, error_reason
                     FROM runs
                     WHERE (',' || tags || ',') LIKE ?
                     ORDER BY started_at DESC
@@ -233,7 +238,7 @@ class RunIndex:
                     """
                     SELECT run_id, parent_run_id, status, command, started_at, finished_at,
                            duration_seconds, exit_code, git_commit, git_dirty, tags,
-                           restorability_score, restorability_status, pid, entrypoint, fingerprint
+                           restorability_score, restorability_status, pid, entrypoint, fingerprint, error_reason
                     FROM runs
                     ORDER BY started_at DESC
                     LIMIT ?

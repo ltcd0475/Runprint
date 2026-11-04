@@ -2725,6 +2725,14 @@
 
         <!-- ================= WORKSPACE 1: OVERVIEW ================= -->
         <div class="tab-pane active" id="tab-overview">
+          <!-- Swallowed Error / Runtime Failure Banner -->
+          <div id="detail-error-banner" style="display:none; background:rgba(239, 68, 68, 0.1); border:1px solid rgba(239, 68, 68, 0.4); border-radius:8px; padding:12px 16px; margin-bottom:16px;">
+            <div style="display:flex; align-items:center; gap:8px; color:#F87171; font-weight:600; font-size:13px; margin-bottom:4px;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+              <span>Execution Failure Detected (Anomaly Scanner)</span>
+            </div>
+            <div id="detail-error-reason" style="font-family:var(--font-mono); font-size:12px; color:#FCA5A5; word-break:break-word;"></div>
+          </div>
           <!-- 4 Executive KPI Hero Cards -->
           <div class="kpi-hero-grid" style="display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; margin-bottom:16px;">
             <div class="kpi-card" style="background:var(--bg-surface); border:1px solid var(--border-card); border-radius:8px; padding:14px;">
@@ -4569,6 +4577,7 @@
               <span class="status-dot status-dot-${r.status}"></span>
               <span class="run-id-title">${r.run_id}</span>
               <span class="ver-badge">${verStr}</span>
+              ${r.error_reason ? `<span title="${escapeHtml(r.error_reason)}" style="margin-left:3px; cursor:help; font-size:11px;">⚠️</span>` : ''}
               ${projectBadge}
               ${r.parent_run_id ? '<span style="font-size:10px; color:var(--text-dim); font-weight:600;">(Fork)</span>' : ''}
             </div>
@@ -4809,7 +4818,22 @@
         document.getElementById('detail-run-id').textContent = data.manifest.run_id;
         const stBadge = document.getElementById('detail-status-badge');
         stBadge.className = `status-badge status-${data.manifest.status}`;
-        stBadge.innerHTML = `<span style="width:6px; height:6px; border-radius:50%; background:currentColor; display:inline-block;"></span> ${data.manifest.status}`;
+        let statusLabel = data.manifest.status;
+        if (data.manifest.status === 'failed' && data.manifest.exit_code === 0 && data.manifest.error_reason) {
+          statusLabel = 'failed (exit=0 override)';
+        }
+        stBadge.innerHTML = `<span style="width:6px; height:6px; border-radius:50%; background:currentColor; display:inline-block;"></span> ${statusLabel}`;
+
+        const errBanner = document.getElementById('detail-error-banner');
+        const errReason = document.getElementById('detail-error-reason');
+        if (errBanner && errReason) {
+          if (data.manifest.error_reason) {
+            errBanner.style.display = 'block';
+            errReason.textContent = data.manifest.error_reason;
+          } else {
+            errBanner.style.display = 'none';
+          }
+        }
 
         const parentBadge = document.getElementById('detail-parent-badge');
         if (data.manifest.parent_run_id) {
@@ -9602,11 +9626,12 @@
             if (st === 'running') { dotClass = 'status-dot-running'; badgeClass = 'status-running'; }
             else if (st === 'failed') { dotClass = 'status-dot-failed'; badgeClass = 'status-failed'; }
             else if (st === 'interrupted') { dotClass = 'status-dot-interrupted'; badgeClass = ''; }
+            const errBadge = r.error_reason ? `<span style="margin-left:4px; cursor:help;" title="${escapeHtml(r.error_reason)}">⚠️</span>` : '';
             rowsHtml += `
               <td class="col-sticky-status">
-                <span class="status-badge ${badgeClass}" style="font-size:11px; padding:2px 7px;">
+                <span class="status-badge ${badgeClass}" style="font-size:11px; padding:2px 7px;" title="${r.error_reason ? escapeHtml(r.error_reason) : ''}">
                   <span class="status-dot ${dotClass}"></span>
-                  ${escapeHtml(st)}
+                  ${escapeHtml(st)}${errBadge}
                 </span>
               </td>`;
           } else if (col.id === 'project') {

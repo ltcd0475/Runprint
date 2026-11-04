@@ -113,6 +113,7 @@ class RunManifest(BaseModel):
     duration_seconds: Optional[float] = Field(default=None)
     restorability_score: Optional[int] = Field(default=None, description="Calculated restorability score (0-100)")
     restorability_status: Optional[str] = Field(default=None, description="HIGHLY_RESTORABLE | PARTIALLY_RESTORABLE | LOW_RESTORABILITY")
+    error_reason: Optional[str] = Field(default=None, description="Detailed diagnostic error message if execution failed or fatal logs were detected")
     metrics_file: Optional[str] = Field(default="metrics.jsonl")
     artifacts_file: Optional[str] = Field(default="artifacts.json")
     stdout_file: Optional[str] = Field(default="stdout.log")

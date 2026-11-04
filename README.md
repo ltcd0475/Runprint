@@ -7,7 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![PyPI version](https://img.shields.io/pypi/v/runprint.svg)](https://pypi.org/project/runprint/)
-[![Tests: 119 passed](https://img.shields.io/badge/tests-119%20passed-success.svg)](TESTING.md)
+[![Tests: 126 passed](https://img.shields.io/badge/tests-126%20passed-success.svg)](TESTING.md)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://pypi.org/project/runprint/)
 
 Runprint (`qr`) is an ultra-lightweight, zero-telemetry reproducibility tracker and experiment supervisor for Machine Learning and computational science. It runs seamlessly **outside your code** (as an invisible CLI supervisor) or **inside your code** (via a clean, IDE-friendly Python SDK).
@@ -76,6 +76,7 @@ All manifests, uncommitted code diffs, logs, metrics, hardware specs, and enviro
 | Pain Point in ML & Research | How Runprint (`qr`) Solves It |
 | :--- | :--- |
 | **"Which code generated this checkpoint?"** | Automatically snapshots Git commit, branch, and **uncommitted working tree diffs** (`git.diff`) into the run folder without modifying Git index. |
+| **"Training crashed with CUDA/OOM, but script reported exit=0"** | **Intelligent Anomaly Scanner**: Tail-inspects execution logs for swallowed CUDA fatal errors, OOMs, and launch timeouts wrapped in `try...except`, auto-overriding false `completed` runs to `failed`. |
 | **"The environment broke after 2 weeks"** | Analyzes direct AST imports (`direct-packages.txt`) + captures complete environment lock (`pip-freeze.txt`). |
 | **"Cloud MLOps tools are too heavy / require server setup"** | 100% local-first, self-contained inside `.qr/`. Zero cloud, zero Docker daemon requirement, zero telemetry. |
 | **"Run ID collisions when running on Kaggle/Colab/Slurm"** | Hybrid 26-character Run ID: `QR-YYMMDD-HHMM-[8 Base62 Entropy]-vN` with multi-layered container entropy harvesting. |
@@ -267,14 +268,14 @@ $$\mathbf{QR\text{-}YYMMDD\text{-}HHMM\text{-}[Entropy\_Base62]\text{-}vN}$$
 | Command | Purpose | Example |
 | :--- | :--- | :--- |
 | `qr init` | Initialize `.qr/` workspace in repo | `qr init` |
-| `qr run` | Execute command & snapshot state | `qr run --tag exp1 -- python train.py` |
+| `qr run` | Execute command & snapshot state (with CUDA anomaly scanner) | `qr run --tag exp1 -- python train.py` |
 | `qr ui` | Launch local Web UI Dashboard | `qr ui --port 8765` |
 | `qr list` | List experiment history & status | `qr list --limit 10 --tag baseline` |
-| `qr show` | Display run manifest & audit score | `qr show QR-261008-1230-7x9mK2pA-v1` |
+| `qr show` | Display run manifest, audit score & failure diagnosis | `qr show QR-261008-1230-7x9mK2pA-v1` |
 | `qr rerun` | 1-Click reproduction in isolated worktree | `qr rerun <run_id> --reproduce` |
 | `qr diff` | Side-by-side compare parameters & metrics | `qr diff <run_id_1> <run_id_2>` |
 | `qr env` | Inspect environment drift & cached venvs | `qr env diff <run_id>` / `qr env clean --all` |
-| `qr doctor` | Scan repository & auto-repair orphaned runs | `qr doctor --fix` |
+| `qr doctor` | Audit execution integrity & auto-repair orphaned/swallowed-error runs | `qr doctor --fix` |
 | `qr sync` | Rebuild SQLite index or import from remote | `qr sync --from /path/to/backup/.qr/runs` |
 
 ---
