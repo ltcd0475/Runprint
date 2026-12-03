@@ -485,6 +485,24 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_text("<h1>Runprint Dashboard Not Found</h1>", content_type="text/html", status=404)
             return
 
+        if path in ("/static/runprint-icon.png", "/favicon.ico", "/favicon.png"):
+            icon_path = self.static_file_path.parent / "runprint-icon.png"
+            if icon_path.is_file():
+                try:
+                    payload = icon_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    self.close_connection = True
+            else:
+                self._send_text("Not Found", status=404)
+            return
+
         # 1.5. API: Workspace state and project list
         if path == "/api/workspace":
             if self.workspace_manager:

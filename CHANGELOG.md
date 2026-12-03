@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.14] - 2026-12-04
+
+### Added
+- **Machine-Readable CLI JSON Output (`--json`)**:
+  - Added `src/qr/cli_reports.py` and `--json` support (`schema_version: 1`) to `qr show` and `qr diff` for scripting and AI agent workflows.
+  - `qr show <run_id> --json`: separates `status` from wrapped `exit_code`, includes `error_evidence` excerpts and available log paths.
+  - `qr diff <baseline> <current> --json`: outputs structured comparison (`changed`, `unchanged`, `unknown`) across run metadata, parameters, latest metrics, dependency snapshots, and dataset fingerprints.
+- **Brand Identity Icon & Web UI Refresh**:
+  - Added the Runprint product icon (`assets/runprint-icon.png` and `src/qr/ui/static/runprint-icon.png`).
+  - Updated Runprint Hub (`qr ui`) with browser favicon, header brand icon, and `/static/runprint-icon.png` / `/favicon.ico` serving routes.
+  - Updated `README.md` with centered hero branding, updated test badge, and `--json` usage documentation.
+- **Version Synchronization**:
+  - Synchronized package version (`0.1.14`) across `pyproject.toml`, `qr.__version__`, and `runprint.__version__`.
+
+---
+
 ## [0.1.13] - 2026-11-05
 
 ### Added

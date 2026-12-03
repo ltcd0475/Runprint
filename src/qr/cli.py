@@ -664,8 +664,16 @@ def list_runs(limit: int, tag: Optional[str]):
 
 @main.command()
 @click.argument("run_id")
-def show(run_id: str):
+@click.option("--json", "json_output", is_flag=True, help="Output a machine-readable run report.")
+def show(run_id: str, json_output: bool = False):
     """Inspect full provenance and artifacts for a specific run."""
+    if json_output:
+        from qr.cli_reports import inspect_run, load_report_run, write_report
+
+        storage, manifest = load_report_run(run_id)
+        write_report(inspect_run(storage, manifest))
+        return
+
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found.[/yellow]")
@@ -1229,8 +1237,17 @@ def sync_cmd(source_path: Optional[Path], prune: bool, quiet: bool):
 @main.command()
 @click.argument("run_id_1")
 @click.argument("run_id_2")
-def diff(run_id_1: str, run_id_2: str):
+@click.option("--json", "json_output", is_flag=True, help="Output a machine-readable run comparison.")
+def diff(run_id_1: str, run_id_2: str, json_output: bool = False):
     """Compare configuration, source, metrics, and outcomes between two runs."""
+    if json_output:
+        from qr.cli_reports import compare_runs, load_report_run, write_report
+
+        baseline = load_report_run(run_id_1)
+        current = load_report_run(run_id_2)
+        write_report(compare_runs(baseline, current))
+        return
+
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found.[/yellow]")
@@ -1296,18 +1313,10 @@ def diff(run_id_1: str, run_id_2: str):
         table.add_row(f"Param: --{p}", str(v1), f"{v2}{diff_str}")
 
     # Compare latest metrics
-    def _get_latest_metrics(storage: RunStorage):
-        if storage.metrics_path.exists():
-            lines = storage.metrics_path.read_text(encoding="utf-8").strip().splitlines()
-            if lines:
-                try:
-                    return json.loads(lines[-1])
-                except Exception:
-                    pass
-        return {}
+    from qr.cli_reports import latest_metrics
 
-    met1 = _get_latest_metrics(storage1)
-    met2 = _get_latest_metrics(storage2)
+    met1 = latest_metrics(storage1.metrics_path)
+    met2 = latest_metrics(storage2.metrics_path)
     all_keys = sorted(set(list(met1.keys()) + list(met2.keys())))
 
     for k in all_keys:

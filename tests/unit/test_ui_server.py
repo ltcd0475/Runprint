@@ -99,6 +99,15 @@ def test_ui_server_rest_endpoints(tmp_path: Path):
             assert res.status == 200
             html_body = res.read().decode("utf-8")
             assert "Runprint Hub" in html_body
+            assert "/static/runprint-icon.png" in html_body
+
+        # 1.5 GET /static/runprint-icon.png & /favicon.ico
+        for icon_route in ("/static/runprint-icon.png", "/favicon.ico"):
+            with urllib.request.urlopen(f"{base_url}{icon_route}") as res:
+                assert res.status == 200
+                assert res.headers.get("Content-Type") == "image/png"
+                png_bytes = res.read()
+                assert png_bytes.startswith(b"\x89PNG")
 
         # 2. GET /api/runs
         with urllib.request.urlopen(f"{base_url}/api/runs") as res:

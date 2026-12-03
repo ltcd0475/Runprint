@@ -1,14 +1,21 @@
-# Runprint (`qr`)
+<p align="center">
+  <img src="assets/runprint-icon.png" width="108" alt="Runprint Icon" />
+</p>
 
-**Production-Grade, Local-First Experiment & Reproducibility Platform for AI & Scientific Research**
+<h1 align="center">Runprint (<code>qr</code>)</h1>
 
-> *"Run anything. Capture everything needed to reproduce it."*
+<p align="center">
+  <strong>Production-Grade, Local-First Experiment &amp; Reproducibility Platform for AI &amp; Scientific Research</strong><br />
+  <em>"Run anything. Capture everything needed to reproduce it."</em>
+</p>
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
-[![PyPI version](https://img.shields.io/pypi/v/runprint.svg)](https://pypi.org/project/runprint/)
-[![Tests: 126 passed](https://img.shields.io/badge/tests-126%20passed-success.svg)](TESTING.md)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://pypi.org/project/runprint/)
+<p align="center">
+  <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache-2.0" /></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.9+-blue.svg" alt="Python 3.9+" /></a>
+  <a href="https://pypi.org/project/runprint/"><img src="https://img.shields.io/pypi/v/runprint.svg" alt="PyPI version" /></a>
+  <a href="TESTING.md"><img src="https://img.shields.io/badge/tests-129%20passed-success.svg" alt="Tests: 129 passed" /></a>
+  <a href="https://pypi.org/project/runprint/"><img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg" alt="Platform" /></a>
+</p>
 
 Runprint (`qr`) is an ultra-lightweight, zero-telemetry reproducibility tracker and experiment supervisor for Machine Learning and computational science. It runs seamlessly **outside your code** (as an invisible CLI supervisor) or **inside your code** (via a clean, IDE-friendly Python SDK).
 
@@ -63,6 +70,7 @@ All manifests, uncommitted code diffs, logs, metrics, hardware specs, and enviro
 - [🌐 Interactive Web UI Hub (`qr ui`)](#-interactive-web-ui-hub-qr-ui)
 - [🧬 Hybrid Run ID Architecture](#-hybrid-run-id-architecture)
 - [🛠️ CLI Command Cheatsheet](#️-cli-command-cheatsheet)
+  - [JSON output for agents and scripts](#json-output-for-agents-and-scripts)
 - [🐍 Python SDK Method Reference](#-python-sdk-method-reference)
 - [🔬 Core Concepts & Restorability Score](#-core-concepts--restorability-score)
 - [📂 Storage Layout](#-storage-layout)
@@ -277,6 +285,29 @@ $$\mathbf{QR\text{-}YYMMDD\text{-}HHMM\text{-}[Entropy\_Base62]\text{-}vN}$$
 | `qr env` | Inspect environment drift & cached venvs | `qr env diff <run_id>` / `qr env clean --all` |
 | `qr doctor` | Audit execution integrity & auto-repair orphaned/swallowed-error runs | `qr doctor --fix` |
 | `qr sync` | Rebuild SQLite index or import from remote | `qr sync --from /path/to/backup/.qr/runs` |
+
+### JSON output for agents and scripts
+
+```bash
+qr show <run_id> --json
+qr diff <baseline_run_id> <current_run_id> --json
+```
+
+Both commands write one JSON object to stdout with `schema_version: 1`. A missing
+project or unreadable run returns a nonzero exit code and a message on stderr.
+The JSON commands only read saved run data and can inspect older manifests.
+
+- `show` reports the saved `status`, the wrapped process's `exit_code`, the
+  restorability score, and local paths to available logs. A run may be `failed`
+  with `exit_code: 0` if Runprint detected a fatal signature in its logs.
+  `error_evidence` contains a matched log excerpt and a line hint when available.
+  Treat it as evidence for investigation. Line hints can be approximate.
+- `diff` uses the first run as `baseline` and the second as `current`. Individual
+  comparisons report `changed`, `unchanged`, or `unknown` when either value is
+  unavailable. Package changes come from the two saved dependency snapshots.
+  Dataset fingerprints are compared by name and split. An empty dataset list
+  means no dataset was recorded in either run. Equal commits or fingerprints
+  describe the saved evidence and do not guarantee an identical run.
 
 ---
 
