@@ -10,8 +10,11 @@ Also supports importing bundles directly into local Runprint repositories (`qr u
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -32,7 +35,7 @@ _MAX_ZIP_ENTRIES = 10_000
 def _escape_bat_echo(text: str) -> str:
     """Escape cmd.exe metacharacters for safe display in `echo` statements."""
     out = text.replace("^", "^^")
-    for ch in ("&", "|", "<", ">"):
+    for ch in ("&", "|", "<", ">", "!"):
         out = out.replace(ch, f"^{ch}")
     out = out.replace("%", "%%").replace("\r", "").replace("\n", " ")
     return out
@@ -126,10 +129,11 @@ def _generate_bat_script(manifest: RunManifest) -> str:
         exec_block = (
             'python -c "import json, subprocess, sys; '
             "cmd = json.load(open('metadata/manifest.json', encoding='utf-8'))['command']; "
-            "sys.exit(subprocess.call(cmd, cwd='code_snapshot'))\""
+            "sys.exit(subprocess.call(cmd, cwd='code_snapshot'))\"\n"
+            'set "QR_EXIT=%errorlevel%"'
         )
     else:
-        exec_block = f"cd code_snapshot\n{cmd_str}\ncd .."
+        exec_block = f'cd code_snapshot\n{cmd_str}\nset "QR_EXIT=%errorlevel%"\ncd ..'
 
     return f"""@echo off
 chcp 65001 >nul
@@ -164,8 +168,9 @@ echo.
 {exec_block}
 
 echo.
-echo [✓] Reproduction execution finished.
+echo [✓] Reproduction execution finished (exit=%QR_EXIT%).
 if "%QR_BATCH_PAUSE%"=="1" pause
+exit /b %QR_EXIT%
 """
 
 
@@ -237,31 +242,39 @@ def create_reproducibility_bundle(
     with zipfile.ZipFile(out_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         prefix = f"bundle_{manifest.run_id}"
 
+        def _write_safe_run_file(src: Path, arcname: str) -> None:
+            if not src.is_file() or src.is_symlink():
+                return
+            try:
+                src.resolve().relative_to(run_dir)
+            except ValueError:
+                return
+            zf.write(src, arcname)
+
         # 1. Metadata
         manifest_json_str = manifest.to_json(indent=2)
         zf.writestr(f"{prefix}/metadata/manifest.json", manifest_json_str)
 
-        code_manifest_p = run_dir / "code_manifest.json"
-        if code_manifest_p.is_file():
-            zf.write(code_manifest_p, f"{prefix}/metadata/code_manifest.json")
+        _write_safe_run_file(run_dir / "code_manifest.json", f"{prefix}/metadata/code_manifest.json")
+        _write_safe_run_file(run_dir / "artifacts.json", f"{prefix}/metadata/artifacts.json")
 
-        artifacts_p = run_dir / "artifacts.json"
-        if artifacts_p.is_file():
-            zf.write(artifacts_p, f"{prefix}/metadata/artifacts.json")
-
-        # 2. Minimal Code Snapshot
+        # 2. Minimal Code Snapshot (skip symlinks and enforce containment inside run_dir)
         if code_dir.is_dir():
             for f in code_dir.rglob("*"):
-                if f.is_file():
-                    rel = f.relative_to(code_dir)
-                    zf.write(f, f"{prefix}/code_snapshot/{rel.as_posix()}")
+                if f.is_symlink() or not f.is_file():
+                    continue
+                try:
+                    f.resolve().relative_to(run_dir)
+                except ValueError:
+                    continue
+                rel = f.relative_to(code_dir)
+                zf.write(f, f"{prefix}/code_snapshot/{rel.as_posix()}")
 
         # 3. Patch Diff (confined under run_dir)
         if manifest.git and manifest.git.diff_file:
             try:
                 diff_p = safe_relative_path(run_dir, manifest.git.diff_file)
-                if diff_p.is_file():
-                    zf.write(diff_p, f"{prefix}/patches/git.diff")
+                _write_safe_run_file(diff_p, f"{prefix}/patches/git.diff")
             except ValueError:
                 pass
 
@@ -270,41 +283,87 @@ def create_reproducibility_bundle(
             if manifest.runtime.packages_lock:
                 try:
                     lock_p = safe_relative_path(run_dir, manifest.runtime.packages_lock)
-                    if lock_p.is_file():
-                        zf.write(lock_p, f"{prefix}/environment/packages.lock")
+                    _write_safe_run_file(lock_p, f"{prefix}/environment/packages.lock")
                 except ValueError:
                     pass
             if manifest.runtime.packages_direct_file:
                 try:
                     direct_p = safe_relative_path(run_dir, manifest.runtime.packages_direct_file)
-                    if direct_p.is_file():
-                        zf.write(direct_p, f"{prefix}/environment/direct_packages.txt")
+                    _write_safe_run_file(direct_p, f"{prefix}/environment/direct_packages.txt")
                 except ValueError:
                     pass
 
         # 5. Logs, Notes & Metrics
-        stdout_p = run_dir / "stdout.log"
-        if stdout_p.is_file():
-            zf.write(stdout_p, f"{prefix}/logs/stdout.log")
+        _write_safe_run_file(run_dir / "stdout.log", f"{prefix}/logs/stdout.log")
+        _write_safe_run_file(run_dir / "stderr.log", f"{prefix}/logs/stderr.log")
+        _write_safe_run_file(run_dir / "metrics.jsonl", f"{prefix}/logs/metrics.jsonl")
+        _write_safe_run_file(run_dir / "notes.jsonl", f"{prefix}/logs/notes.jsonl")
 
-        stderr_p = run_dir / "stderr.log"
-        if stderr_p.is_file():
-            zf.write(stderr_p, f"{prefix}/logs/stderr.log")
+        tel_rel_pack = manifest.telemetry_file or "telemetry.jsonl"
+        try:
+            telemetry_p = safe_relative_path(run_dir, tel_rel_pack)
+            if telemetry_p.is_file() and not telemetry_p.is_symlink():
+                tel_size = telemetry_p.stat().st_size
+                if tel_size <= 10 * 1024 * 1024:
+                    zf.write(telemetry_p, f"{prefix}/logs/telemetry.jsonl")
+                else:
+                    # Downsample huge telemetry (>10MB) via bounded O(2000) byte offsets with dedup & JSON check
+                    sampled_lines: List[str] = []
+                    seen_offsets: set = set()
+                    max_pts = 2000
+                    with open(telemetry_p, "rb") as tf:
+                        first_line = tf.readline(65536).decode("utf-8", errors="replace").strip()
+                        if first_line:
+                            try:
+                                if isinstance(json.loads(first_line), dict):
+                                    sampled_lines.append(first_line)
+                            except ValueError:
+                                pass
+                        for idx in range(1, max_pts - 1):
+                            tf.seek(int(idx * tel_size / max_pts))
+                            tf.readline(65536)  # discard partial line
+                            pos = tf.tell()
+                            if pos in seen_offsets or pos >= tel_size:
+                                continue
+                            seen_offsets.add(pos)
+                            full = tf.readline(65536).decode("utf-8", errors="replace").strip()
+                            if full:
+                                try:
+                                    if isinstance(json.loads(full), dict):
+                                        sampled_lines.append(full)
+                                except ValueError:
+                                    pass
+                        tail_start = max(0, tel_size - 65536)
+                        tf.seek(tail_start)
+                        raw_tail_lines = tf.read(65536).decode("utf-8", errors="replace").splitlines()
+                        if tail_start > 0 and len(raw_tail_lines) > 1:
+                            raw_tail_lines = raw_tail_lines[1:]
+                        for cand in reversed(raw_tail_lines):
+                            s = cand.strip()
+                            if not s:
+                                continue
+                            try:
+                                if isinstance(json.loads(s), dict):
+                                    if not sampled_lines or s != sampled_lines[-1]:
+                                        sampled_lines.append(s)
+                                    break
+                            except ValueError:
+                                continue
+                    zf.writestr(f"{prefix}/logs/telemetry.jsonl", "\n".join(sampled_lines) + "\n")
+        except (ValueError, OSError):
+            pass
 
-        metrics_p = run_dir / "metrics.jsonl"
-        if metrics_p.is_file():
-            zf.write(metrics_p, f"{prefix}/logs/metrics.jsonl")
-
-        notes_p = run_dir / "notes.jsonl"
-        if notes_p.is_file():
-            zf.write(notes_p, f"{prefix}/logs/notes.jsonl")
-
-        # 6. Evaluation Suite Files
+        # 6. Evaluation Suite Files (skip symlinks and enforce containment)
         eval_dir = run_dir / "eval"
         if eval_dir.is_dir():
             for eval_file in eval_dir.iterdir():
-                if eval_file.is_file():
-                    zf.write(eval_file, f"{prefix}/eval/{eval_file.name}")
+                if eval_file.is_symlink() or not eval_file.is_file():
+                    continue
+                try:
+                    eval_file.resolve().relative_to(run_dir)
+                except ValueError:
+                    continue
+                zf.write(eval_file, f"{prefix}/eval/{eval_file.name}")
 
         # 7. Autonomous Reproduction Scripts & Documentation
         zf.writestr(f"{prefix}/README.md", _generate_readme(manifest))
@@ -335,18 +394,37 @@ def unpack_reproducibility_bundle(zip_path: Path, qr_dir: Path) -> str:
         if len(infos) > _MAX_ZIP_ENTRIES:
             raise ValueError(f"Bundle exceeds maximum entry count ({_MAX_ZIP_ENTRIES})")
 
-        # Locate manifest.json
+        # Pre-validate ALL zip entries against symlinks, absolute paths, NTFS ADS & Zip-Slip BEFORE reading manifest
+        for item in infos:
+            if item.is_dir():
+                continue
+            mode = (item.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise ValueError(f"Symlink entries are not permitted in bundle: {item.filename!r}")
+            raw_norm = item.filename.replace("\\", "/")
+            if raw_norm.startswith("/") or ":" in raw_norm or "\x00" in raw_norm:
+                raise ValueError(f"Unsafe absolute path or NTFS ADS in bundle: {item.filename!r}")
+            if any(part == ".." for part in raw_norm.split("/")):
+                raise ValueError(f"Zip-Slip path traversal detected in bundle member: {item.filename!r}")
+
+        # Locate manifest.json (strictly prefer metadata/manifest.json over top-level manifest.json;
+        # never select manifest.json buried inside code_snapshot/ or eval/)
         manifest_info: Optional[zipfile.ZipInfo] = None
+        fallback_manifest_info: Optional[zipfile.ZipInfo] = None
         for info in infos:
-            name = info.filename
-            if (
-                name.endswith("/metadata/manifest.json")
-                or name == "metadata/manifest.json"
-                or name.endswith("/manifest.json")
-                or name == "manifest.json"
-            ):
+            if info.is_dir():
+                continue
+            norm = info.filename.replace("\\", "/")
+            parts = norm.split("/")
+            if norm == "metadata/manifest.json" or (len(parts) == 3 and parts[1] == "metadata" and parts[2] == "manifest.json"):
                 manifest_info = info
                 break
+            if fallback_manifest_info is None and (
+                norm == "manifest.json" or (len(parts) == 2 and parts[1] == "manifest.json")
+            ):
+                fallback_manifest_info = info
+        if manifest_info is None:
+            manifest_info = fallback_manifest_info
 
         if manifest_info is None:
             raise ValueError(f"Invalid bundle: manifest.json not found inside {zip_path.name}")
@@ -355,6 +433,8 @@ def unpack_reproducibility_bundle(zip_path: Path, qr_dir: Path) -> str:
         manifest_data = json.loads(manifest_bytes.decode("utf-8"))
         manifest = RunManifest.model_validate(manifest_data)
         run_id = validate_safe_run_id(manifest.run_id)
+        if manifest.parent_run_id:
+            validate_safe_run_id(manifest.parent_run_id)
 
         # Target run dir (verified to be an immediate child of qr_dir / "runs")
         runs_root = (qr_dir / "runs").resolve()
@@ -387,38 +467,33 @@ def unpack_reproducibility_bundle(zip_path: Path, qr_dir: Path) -> str:
             else "git.diff"
         )
 
-        # Pre-validate declared manifest relative paths before touching disk
-        safe_relative_path(target_run_dir, lock_rel)
-        safe_relative_path(target_run_dir, direct_rel)
-        safe_relative_path(target_run_dir, diff_rel)
+        # Stage extraction into a temporary sibling directory so partial/zip-bomb failures leave 0 residue
+        runs_root.mkdir(parents=True, exist_ok=True)
+        staging_dir = (runs_root / f".unpack_{run_id}_{secrets.token_hex(4)}").resolve()
 
-        # Pre-validate ALL zip members against Zip-Slip, NTFS ADS, symlinks & zip bombs before writing
+        # Pre-validate declared manifest relative paths before touching disk
+        safe_relative_path(staging_dir, lock_rel)
+        safe_relative_path(staging_dir, direct_rel)
+        safe_relative_path(staging_dir, diff_rel)
+        telemetry_rel = manifest.telemetry_file if manifest.telemetry_file else "telemetry.jsonl"
+        safe_relative_path(staging_dir, telemetry_rel)
+
         planned_writes: List[Tuple[zipfile.ZipInfo, Path]] = []
         unpacked_lock = False
         unpacked_direct = False
+        unpacked_telemetry = False
 
         for item in infos:
             if item.is_dir():
                 continue
 
-            # Reject POSIX symlink entries inside zip
-            mode = (item.external_attr >> 16) & 0o170000
-            if mode == 0o120000:
-                raise ValueError(f"Symlink entries are not permitted in bundle: {item.filename!r}")
-
-            item_name = item.filename
-            raw_norm = item_name.replace("\\", "/")
-            if raw_norm.startswith("/") or ":" in raw_norm or "\x00" in raw_norm:
-                raise ValueError(f"Unsafe absolute path or NTFS ADS in bundle: {item_name!r}")
-            if any(part == ".." for part in raw_norm.split("/")):
-                raise ValueError(f"Zip-Slip path traversal detected in bundle member: {item_name!r}")
-
+            raw_norm = item.filename.replace("\\", "/")
             if prefix and raw_norm.startswith(prefix):
                 rel = raw_norm[len(prefix):]
             else:
                 rel = raw_norm
 
-            # Map relative zip path to run directory
+            # Map relative zip path to staging directory
             mapped_rel: Optional[str] = None
             if rel in ("metadata/manifest.json", "manifest.json"):
                 continue
@@ -442,20 +517,23 @@ def unpack_reproducibility_bundle(zip_path: Path, qr_dir: Path) -> str:
                 mapped_rel = "metrics.jsonl"
             elif rel in ("logs/notes.jsonl", "notes.jsonl"):
                 mapped_rel = "notes.jsonl"
+            elif rel in ("logs/telemetry.jsonl", "telemetry.jsonl"):
+                mapped_rel = "telemetry.jsonl"
+                unpacked_telemetry = True
             elif rel.startswith("eval/") or rel.startswith("code_snapshot/"):
                 mapped_rel = rel
 
             if mapped_rel:
-                dest_file = safe_relative_path(target_run_dir, mapped_rel)
+                dest_file = safe_relative_path(staging_dir, mapped_rel)
                 planned_writes.append((item, dest_file))
 
-        # Stream-extract files with strict per-member and cumulative uncompressed byte caps
-        target_run_dir.mkdir(parents=True, exist_ok=True)
-        total_written = 0
-        for item, dest_file in planned_writes:
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-            member_written = 0
-            try:
+        # Stream-extract into staging_dir with strict per-member and cumulative byte caps
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            total_written = 0
+            for item, dest_file in planned_writes:
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                member_written = 0
                 with zf.open(item, "r") as src, dest_file.open("wb") as out_f:
                     while True:
                         chunk = src.read(65536)
@@ -472,23 +550,37 @@ def unpack_reproducibility_bundle(zip_path: Path, qr_dir: Path) -> str:
                                 f"Bundle exceeds total unpack size limit ({_MAX_TOTAL_UNPACK_BYTES} bytes)"
                             )
                         out_f.write(chunk)
-            except ValueError:
-                try:
-                    if dest_file.exists():
-                        dest_file.unlink()
-                except OSError:
-                    pass
+
+            # Normalize manifest paths if lockfiles/telemetry were unpacked without explicit manifest fields
+            if manifest.runtime:
+                if unpacked_lock and not manifest.runtime.packages_lock:
+                    manifest.runtime.packages_lock = lock_rel
+                if unpacked_direct and not manifest.runtime.packages_direct_file:
+                    manifest.runtime.packages_direct_file = direct_rel
+            if unpacked_telemetry:
+                manifest.telemetry_file = "telemetry.jsonl"
+
+            (staging_dir / "manifest.json").write_text(manifest.to_json(indent=2), encoding="utf-8")
+
+            # Atomically promote staging_dir -> target_run_dir (safe replacement if already exists)
+            backup_dir: Optional[Path] = None
+            if target_run_dir.exists():
+                backup_dir = runs_root / f".backup_{run_id}_{secrets.token_hex(4)}"
+                os.replace(target_run_dir, backup_dir)
+            try:
+                os.replace(staging_dir, target_run_dir)
+            except Exception:
+                if backup_dir is not None and backup_dir.exists() and not target_run_dir.exists():
+                    try:
+                        os.replace(backup_dir, target_run_dir)
+                    except OSError:
+                        pass
                 raise
-
-        # Normalize manifest paths if lockfiles were unpacked without explicit manifest fields
-        if manifest.runtime:
-            if unpacked_lock and not manifest.runtime.packages_lock:
-                manifest.runtime.packages_lock = lock_rel
-            if unpacked_direct and not manifest.runtime.packages_direct_file:
-                manifest.runtime.packages_direct_file = direct_rel
-
-        # Persist normalized manifest.json AFTER extraction loop
-        (target_run_dir / "manifest.json").write_text(manifest.to_json(indent=2), encoding="utf-8")
+            if backup_dir is not None and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
+        finally:
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
         # Update SQLite index
         db_path = qr_dir / "index.sqlite"

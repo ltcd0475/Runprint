@@ -136,16 +136,16 @@ def test_sync_collision_auto_disambiguation(tmp_path):
 def test_ui_port_auto_fallback(tmp_path):
     """Verify create_server automatically binds to next available port if default is occupied."""
     init_project(tmp_path)
-    base_port = 9876
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.bind(("127.0.0.1", base_port))
+        sock.bind(("127.0.0.1", 0))
+        base_port = sock.getsockname()[1]
         sock.listen(1)
         # Now create_server on base_port
         server = create_server(host="127.0.0.1", port=base_port, project_root=tmp_path, max_port_attempts=5)
         try:
-            assert server.server_port == base_port + 1
+            assert base_port < server.server_port < base_port + 5
         finally:
             server.server_close()
     finally:

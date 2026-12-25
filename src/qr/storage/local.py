@@ -71,7 +71,7 @@ def safe_relative_path(base_dir: Path, rel_path: str) -> Path:
     for part in parts:
         if part in (".", "..") or part.endswith((".", " ")) or part.startswith(" "):
             raise ValueError(f"Unsafe path component {part!r} in {rel_path!r}")
-        if part.split(".", 1)[0].upper() in _WIN_RESERVED_NAMES:
+        if part.split(".", 1)[0].rstrip(" ").upper() in _WIN_RESERVED_NAMES:
             raise ValueError(f"Reserved device name {part!r} in {rel_path!r}")
     base_resolved = base_dir.resolve()
     dest = (base_resolved / Path(*parts)).resolve()
@@ -299,6 +299,7 @@ class RunStorage:
         self.stdout_path = self.run_dir / "stdout.log"
         self.stderr_path = self.run_dir / "stderr.log"
         self.metrics_path = self.run_dir / "metrics.jsonl"
+        self.telemetry_path = self.run_dir / "telemetry.jsonl"
         self.artifacts_path = self.run_dir / "artifacts.json"
         self.git_diff_path = self.run_dir / "git.diff"
         self.notes_path = self.run_dir / "notes.jsonl"

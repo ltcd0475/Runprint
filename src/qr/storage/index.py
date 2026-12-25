@@ -511,6 +511,43 @@ class RunIndex:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def has_prior_sister_with_metrics(
+        self,
+        qr_dir: Path,
+        entrypoint: Optional[str],
+        exclude_run_id: str,
+        limit: int = 20,
+    ) -> bool:
+        """
+        Check whether any recent prior run with the exact same normalized entrypoint
+        produced a non-empty `metrics.jsonl` file. Skips generic commands (`-c`, `python`, etc.).
+        """
+        if not entrypoint:
+            return False
+        norm = entrypoint.replace("\\", "/").strip()
+        if not norm or norm.lower() in {"-c", "python", "python3", "python.exe", "echo", "bash", "sh", "pwsh", "powershell"}:
+            return False
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                SELECT run_id FROM runs
+                WHERE entrypoint = ? AND run_id != ?
+                ORDER BY started_at DESC
+                LIMIT ?
+                """,
+                (norm, exclude_run_id, limit),
+            )
+            rows = cursor.fetchall()
+        runs_dir = qr_dir / "runs"
+        for row in rows:
+            m_path = runs_dir / row["run_id"] / "metrics.jsonl"
+            try:
+                if m_path.is_file() and m_path.stat().st_size > 0:
+                    return True
+            except OSError:
+                continue
+        return False
+
     def rebuild_from_manifests(self, manifests: List[RunManifest]) -> None:
         """Wipe and rebuild the SQLite index from manifests in a single transaction."""
         with self._connect(write=True) as conn:

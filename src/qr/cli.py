@@ -181,6 +181,11 @@ def extract_cli_parameters(cmd_list: List[str]):
 @click.option("--notes", default=None, help="Initial notes for the run")
 @click.option("--force", is_flag=True, default=False, help="Bypass duplicate execution warnings and force new run")
 @click.option("--ignore-log-errors", is_flag=True, default=False, help="Do not override exit code 0 even if fatal CUDA/OOM errors are found in logs")
+@click.option("--fail-on-anomaly", is_flag=True, default=False, help="Mark run as failed (exit 42) on anomaly diagnostics such as NaN/Inf divergence")
+@click.option("--ignore-error-pattern", multiple=True, help="Regex pattern to suppress false-positive log error detection (repeatable)")
+@click.option("--no-telemetry", is_flag=True, default=False, help="Disable background GPU/RAM/CPU telemetry sampling")
+@click.option("--hang-timeout", default=None, help="Detect silent GPU/log hangs (e.g. 15m, 900s). Off by default.")
+@click.option("--hang-action", type=click.Choice(["warn", "kill"]), default="warn", help="Action when hang watchdog triggers: warn (default) or kill")
 def run(
     command: tuple,
     tag: tuple,
@@ -191,6 +196,11 @@ def run(
     notes: Optional[str] = None,
     force: bool = False,
     ignore_log_errors: bool = False,
+    fail_on_anomaly: bool = False,
+    ignore_error_pattern: tuple = (),
+    no_telemetry: bool = False,
+    hang_timeout: Optional[str] = None,
+    hang_action: str = "warn",
 ):
     """Execute a command, stream logs, and capture reproducible provenance.
     
@@ -198,11 +208,17 @@ def run(
       qr run --tag baseline -- python train.py --config configs/baseline.yaml
     """
     from concurrent.futures import ThreadPoolExecutor
+    import threading
     from rich import box
+    from rich.markup import escape as rich_escape
     from rich.panel import Panel
     from rich.table import Table
     from rich.text import Text
-    from qr.error_detector import scan_logs_for_fatal_errors
+    from qr.error_detector import (
+        StreamingLogInspector,
+        analyze_run_integrity,
+        load_ignore_patterns,
+    )
     from qr.manifest import DatasetInput, RunInputs, RunManifest, Timestamps
     from qr.sdk import _normalize_tags, canonical_param_key
     from qr.snapshot.code_sniffer import CodeTreeSniffer
@@ -221,6 +237,7 @@ def run(
         validate_safe_run_id,
     )
     from qr.subprocess_runner import run_command_with_tee
+    from qr.telemetry import TelemetryMonitor, parse_duration_seconds
 
     console = _get_console()
 
@@ -232,6 +249,15 @@ def run(
     if not cmd_list:
         console.print("[bold red]Error:[/bold red] No command specified to run.")
         sys.exit(1)
+
+    # Validate --hang-timeout / QR_HANG_TIMEOUT before creating any run directory or DB row
+    effective_hang_raw = hang_timeout or os.environ.get("QR_HANG_TIMEOUT")
+    hang_timeout_sec: Optional[float] = None
+    if effective_hang_raw:
+        try:
+            hang_timeout_sec = parse_duration_seconds(effective_hang_raw)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="'--hang-timeout'") from exc
 
     work_dir = Path(custom_cwd).resolve() if custom_cwd else Path.cwd()
     project_root = find_project_root(work_dir)
@@ -500,6 +526,26 @@ def run(
         env_overrides["PYTHONPATH"] = f"{qr_pkg_dir}{os.pathsep}{curr_pypath}" if curr_pypath else qr_pkg_dir
 
 
+    ignore_patterns = load_ignore_patterns(qr_dir, extra_patterns=ignore_error_pattern)
+    # Always inspect stream lines so non-zero crashes retain full diagnostics even with --ignore-log-errors
+    live_inspector = StreamingLogInspector(ignore_patterns=ignore_patterns)
+
+    enable_hw_telemetry = (
+        (not no_telemetry)
+        and (os.environ.get("QR_TELEMETRY", "1").strip().lower() not in ("0", "false", "off", "no"))
+    )
+    hang_kill_event = threading.Event() if (hang_timeout_sec is not None and hang_action == "kill") else None
+    telemetry_monitor: Optional[TelemetryMonitor] = None
+    if enable_hw_telemetry or hang_timeout_sec is not None:
+        telemetry_monitor = TelemetryMonitor(
+            storage.telemetry_path,
+            enable_hardware_sampling=enable_hw_telemetry,
+            hang_timeout=hang_timeout_sec,
+            hang_action=hang_action,
+            hang_kill_event=hang_kill_event,
+            metrics_path=storage.metrics_path,
+        )
+
     def _on_child_start(child_pid: int) -> None:
         try:
             manifest.pid = child_pid
@@ -508,15 +554,37 @@ def run(
             index.update_run_pid(run_id, child_pid)
         except Exception:
             pass
+        if telemetry_monitor is not None:
+            try:
+                telemetry_monitor.start(child_pid)
+            except Exception:
+                pass
 
-    exec_result = run_command_with_tee(
-        command=cmd_list,
-        cwd=work_dir,
-        stdout_log_path=storage.stdout_path,
-        stderr_log_path=storage.stderr_path,
-        env_overrides=env_overrides,
-        on_start=_on_child_start,
-    )
+    def _on_child_exit() -> None:
+        if telemetry_monitor is not None:
+            try:
+                telemetry_monitor.stop()
+            except Exception:
+                pass
+
+    try:
+        exec_result = run_command_with_tee(
+            command=cmd_list,
+            cwd=work_dir,
+            stdout_log_path=storage.stdout_path,
+            stderr_log_path=storage.stderr_path,
+            env_overrides=env_overrides,
+            on_start=_on_child_start,
+            on_exit=_on_child_exit,
+            on_line=live_inspector.on_line if live_inspector is not None else None,
+            on_activity=telemetry_monitor.notify_activity if telemetry_monitor is not None else None,
+            hang_kill_event=hang_kill_event,
+        )
+    finally:
+        if telemetry_monitor is not None:
+            tel_summary, tel_diags, wrote_telemetry = telemetry_monitor.stop()
+        else:
+            tel_summary, tel_diags, wrote_telemetry = None, [], False
 
     # Preserve in-code updates (tags, parameters, parameter_overrides, notes) written by child process
     if storage.manifest_path.exists():
@@ -558,28 +626,91 @@ def run(
         except Exception:
             pass
 
-    # Finalize manifest
+    # Finalize manifest timings & physical telemetry
     manifest.timestamps.finished_at = datetime.now(timezone.utc).isoformat()
     manifest.duration_seconds = exec_result.duration_seconds
     manifest.exit_code = exec_result.exit_code
+    manifest.telemetry_summary = tel_summary
+    manifest.telemetry_file = "telemetry.jsonl" if wrote_telemetry else None
 
-    # Intelligent Failure Scanner: detect swallowed CUDA/OOM/segfault exceptions despite exit code 0
-    fatal_log_match = None
-    if not ignore_log_errors:
+    # Guard against boundary race: if child exited cleanly before hang_kill_event took effect,
+    # never let a late fatal hung_deadlock diagnostic override a clean run to exit=42.
+    if not exec_result.hung_killed and tel_diags:
+        before_count = len(tel_diags)
+        tel_diags = [
+            d for d in tel_diags
+            if not (d.category == "hung_deadlock" and d.severity == "fatal")
+        ]
+        if len(tel_diags) < before_count and not any(d.category == "hung_deadlock" for d in tel_diags):
+            if manifest.telemetry_summary is not None:
+                manifest.telemetry_summary.hung_detected = False
+                if manifest.telemetry_summary.samples_count == 0:
+                    manifest.telemetry_summary = None
+
+    # Execution Integrity Engine v2: Layer 1 live + Layer 2 post-run + Layer 3 telemetry
+    live_diags = live_inspector.finalize(exit_code=exec_result.exit_code)
+    sister_has_metrics = False
+    if exec_result.exit_code == 0 and not exec_result.interrupted and not exec_result.hung_killed:
         try:
-            fatal_log_match = scan_logs_for_fatal_errors(storage.stderr_path, storage.stdout_path)
+            sister_has_metrics = index.has_prior_sister_with_metrics(qr_dir, manifest.entrypoint, run_id)
         except Exception:
-            pass
+            sister_has_metrics = False
 
+    diagnostics = analyze_run_integrity(
+        exit_code=exec_result.exit_code,
+        stderr_path=storage.stderr_path,
+        stdout_path=storage.stdout_path,
+        metrics_path=storage.metrics_path,
+        artifacts_path=storage.artifacts_path,
+        manifest_cwd=work_dir,
+        live_diagnostics=live_diags,
+        telemetry_diagnostics=tel_diags,
+        ignore_patterns=ignore_patterns,
+        ignore_log_errors=ignore_log_errors,
+        interrupted=exec_result.interrupted,
+        hung_killed=exec_result.hung_killed,
+        sister_has_metrics=sister_has_metrics,
+    )
+    manifest.diagnostics = diagnostics
+
+    fatal_diags = [d for d in diagnostics if d.severity == "fatal"]
+    anomaly_diags = [d for d in diagnostics if d.severity == "anomaly"]
+
+    def _norm_os_rc(rc: int, *, is_interrupted: bool = False) -> int:
+        if is_interrupted:
+            if rc in (0, -2):
+                return 130
+            return (128 + abs(rc)) if (rc < 0 and sys.platform != "win32") else rc
+        if rc < 0 and sys.platform != "win32":
+            return 128 + abs(rc)
+        return rc
+
+    exit_zero_overridden = False
     if exec_result.interrupted:
         manifest.status = "interrupted"
-    elif fatal_log_match:
+        manifest.error_reason = None
+        os_exit_code = _norm_os_rc(exec_result.exit_code, is_interrupted=True)
+    elif exec_result.hung_killed:
         manifest.status = "failed"
-        manifest.error_reason = fatal_log_match.summary
+        manifest.error_reason = fatal_diags[0].summary if fatal_diags else "Process terminated by Hang Watchdog"
+        os_exit_code = 124
+    elif fatal_diags or (fail_on_anomaly and anomaly_diags):
+        manifest.status = "failed"
+        primary = fatal_diags[0] if fatal_diags else anomaly_diags[0]
+        manifest.error_reason = primary.summary
+        if exec_result.exit_code == 0:
+            exit_zero_overridden = True
+            os_exit_code = 42
+        else:
+            os_exit_code = _norm_os_rc(exec_result.exit_code)
     elif exec_result.exit_code == 0:
         manifest.status = "completed"
+        manifest.error_reason = None
+        os_exit_code = 0
     else:
         manifest.status = "failed"
+        manifest.error_reason = diagnostics[0].summary if diagnostics else None
+        os_exit_code = _norm_os_rc(exec_result.exit_code)
 
     # Calculate Restorability Score
     report = None
@@ -596,18 +727,76 @@ def run(
     # Update SQLite index
     index.upsert_run(manifest)
 
-    if fatal_log_match:
+    if exit_zero_overridden:
+        primary = fatal_diags[0] if fatal_diags else anomaly_diags[0]
+        is_anomaly_only = not fatal_diags
+        override_heading = (
+            "[bold dark_orange]ANOMALY DETECTED (Exit Code 0 Overridden via --fail-on-anomaly)[/bold dark_orange]\n"
+            if is_anomaly_only
+            else "[bold red]FATAL LOG ERROR DETECTED (Exit Code 0 Overridden)[/bold red]\n"
+        )
+        panel_lines = [
+            override_heading,
+            f"[bold white]Category:[/bold white] [yellow]{rich_escape(primary.category)}[/yellow]",
+            f"[bold white]Details:[/bold white]  [red]{rich_escape(primary.matched_text or primary.summary)}[/red]",
+            f"[bold white]Source:[/bold white]   [cyan]{rich_escape(primary.source)}[/cyan]"
+            + (f" (line {primary.line_number})" if primary.line_number else ""),
+        ]
+        if primary.context_lines:
+            ctx_preview = "\n".join(f"  {rich_escape(cl)}" for cl in primary.context_lines[:5])
+            panel_lines.append(f"\n[bold white]Context:[/bold white]\n[dim]{ctx_preview}[/dim]")
+        if primary.remediation_hints:
+            hints_str = "\n".join(f"  • {rich_escape(h)}" for h in primary.remediation_hints[:3])
+            panel_lines.append(f"\n[bold cyan]Remediation Hints:[/bold cyan]\n{hints_str}")
+        footer_note = (
+            "\n[dim]The script exited with OS code 0, but a numerical anomaly was detected under --fail-on-anomaly.[/dim]\n"
+            if is_anomaly_only
+            else "\n[dim]The script exited with OS code 0 (likely caught by try-except), but a fatal failure occurred.[/dim]\n"
+        )
+        panel_lines.append(
+            footer_note
+            + f"[bold yellow]Run status automatically marked as FAILED (returning exit code {os_exit_code}).[/bold yellow]"
+        )
         console.print(
             Panel(
-                f"[bold red]FATAL LOG ERROR DETECTED (Exit Code 0 Overridden)[/bold red]\n\n"
-                f"[bold white]Category:[/bold white] [yellow]{fatal_log_match.category}[/yellow]\n"
-                f"[bold white]Details:[/bold white]  [red]{fatal_log_match.matched_text}[/red]\n"
-                f"[bold white]Source:[/bold white]   [cyan]{fatal_log_match.source_file}[/cyan]"
-                + (f" (approx line {fatal_log_match.line_number})" if fatal_log_match.line_number else "") + "\n\n"
-                f"[dim]The script exited with OS code 0 (likely caught by try-except), but a fatal failure occurred.[/dim]\n"
-                f"[bold yellow]Run status automatically marked as FAILED.[/bold yellow]",
+                "\n".join(panel_lines),
                 title="[bold red]⚠️ Execution Failure Override[/bold red]",
                 border_style="red",
+            )
+        )
+    elif diagnostics and manifest.status == "failed":
+        primary = diagnostics[0]
+        panel_lines = [
+            f"[bold white]Category:[/bold white] [yellow]{rich_escape(primary.category)}[/yellow] ({rich_escape(primary.severity)})",
+            f"[bold white]Summary:[/bold white]  [red]{rich_escape(primary.summary)}[/red]",
+        ]
+        if primary.remediation_hints:
+            hints_str = "\n".join(f"  • {rich_escape(h)}" for h in primary.remediation_hints[:3])
+            panel_lines.append(f"\n[bold cyan]Remediation Hints:[/bold cyan]\n{hints_str}")
+        console.print(
+            Panel(
+                "\n".join(panel_lines),
+                title="[bold red]Execution Diagnostics[/bold red]",
+                border_style="red",
+            )
+        )
+    elif diagnostics:
+        # Non-fatal anomalies or warnings on completed run
+        top_warns = diagnostics[:3]
+        warn_lines = []
+        for d in top_warns:
+            sev_color = "dark_orange" if d.severity == "anomaly" else "yellow"
+            warn_lines.append(
+                f"[{sev_color}][{d.severity.upper()}][/{sev_color}] "
+                f"[bold]{rich_escape(d.category)}[/bold]: {rich_escape(d.summary)}"
+            )
+            if d.remediation_hints:
+                warn_lines.append(f"  [dim]Hint: {rich_escape(d.remediation_hints[0])}[/dim]")
+        console.print(
+            Panel(
+                "\n".join(warn_lines),
+                title="[bold yellow]Execution Integrity Notices[/bold yellow]",
+                border_style="yellow",
             )
         )
 
@@ -622,7 +811,7 @@ def run(
         f"[dim]({run_id})[/dim]"
     )
 
-    sys.exit(exec_result.exit_code)
+    sys.exit(os_exit_code)
 
 
 @main.command(name="list")
@@ -763,10 +952,12 @@ def show(run_id: str, json_output: bool = False):
     dur_str = format_duration(manifest.duration_seconds) if manifest.duration_seconds is not None else "in progress"
     exit_desc = f"exit={manifest.exit_code}" if manifest.exit_code is not None else "exit=running"
 
+    from rich.markup import escape as rich_escape
+
     content = []
     content.append(f"[bold]Status:[/bold]       [{st_color}]{st}[/{st_color}] ({exit_desc})")
     if getattr(manifest, "error_reason", None):
-        content.append(f"[bold red]Failure Cause:[/bold red] [yellow]{manifest.error_reason}[/yellow]")
+        content.append(f"[bold red]Failure Cause:[/bold red] [yellow]{rich_escape(str(manifest.error_reason))}[/yellow]")
     content.append(f"[bold]Started:[/bold]      {started_str}")
     content.append(f"[bold]Ended:[/bold]        {ended_str}")
     content.append(f"[bold]Duration:[/bold]     {dur_str}")
@@ -795,6 +986,22 @@ def show(run_id: str, json_output: bool = False):
     content.append(f"  RAM:        {manifest.hardware.ram_gb or '?'} GB")
     gpu_desc = ", ".join(manifest.hardware.gpu) if manifest.hardware.gpu else "No GPU detected"
     content.append(f"  GPU:        {gpu_desc}")
+    if manifest.telemetry_summary and manifest.telemetry_summary.samples_count > 0:
+        ts = manifest.telemetry_summary
+        tel_parts = []
+        if ts.vram_peak_mb is not None:
+            vram_str = f"{ts.vram_peak_mb:.0f} MB" + (f" / {ts.vram_total_mb:.0f} MB" if ts.vram_total_mb else "")
+            tel_parts.append(f"Peak VRAM={vram_str}")
+        if ts.gpu_util_avg is not None:
+            tel_parts.append(f"GPU Util={ts.gpu_util_avg:.1f}% avg / {(ts.gpu_util_max or ts.gpu_util_avg):.1f}% max")
+        if ts.process_rss_peak_mb is not None:
+            tel_parts.append(f"Peak RSS={ts.process_rss_peak_mb:.1f} MB")
+        if ts.gpu_power_avg_w is not None:
+            tel_parts.append(f"Power={ts.gpu_power_avg_w:.1f}W avg")
+        if ts.gpu_temp_max_c is not None:
+            tel_parts.append(f"Temp={ts.gpu_temp_max_c:.0f}C max")
+        if tel_parts:
+            content.append(f"  Telemetry:  {' | '.join(tel_parts)} ({ts.samples_count} samples)")
 
     from qr.scoring import calculate_restorability_score
 
@@ -815,6 +1022,28 @@ def show(run_id: str, json_output: bool = False):
             border_style="cyan",
         )
     )
+
+    # 0. Structured Diagnostics & Remediation Panel
+    if manifest.diagnostics:
+        diag_lines = []
+        for d in manifest.diagnostics[:5]:
+            sev_color = "red" if d.severity == "fatal" else ("dark_orange" if d.severity == "anomaly" else "yellow")
+            loc = f"{d.source}:{d.line_number}" if d.line_number else d.source
+            diag_lines.append(
+                f"[bold {sev_color}][{d.severity.upper()}][/bold {sev_color}] "
+                f"[bold white]{rich_escape(d.category)}[/bold white] [dim]({rich_escape(loc)})[/dim]\n"
+                f"  {rich_escape(d.summary)}"
+            )
+            for h in d.remediation_hints[:2]:
+                diag_lines.append(f"  [cyan]→ {rich_escape(h)}[/cyan]")
+        border = "red" if any(d.severity == "fatal" for d in manifest.diagnostics) else "yellow"
+        console.print(
+            Panel(
+                "\n".join(diag_lines),
+                title="[bold]Diagnostics & Remediation[/bold]",
+                border_style=border,
+            )
+        )
 
     # 1. Config & Parameters Table
     if manifest.inputs.parameters or manifest.inputs.configs:
@@ -1103,7 +1332,6 @@ def rerun(
 def doctor(fix: bool):
     """Diagnose repository health, detect orphaned/interrupted runs, and sync SQLite cache."""
     from rich.table import Table
-    from qr.error_detector import scan_logs_for_fatal_errors
     from qr.storage.index import RunIndex
     from qr.storage.local import RunStorage
     from qr.subprocess_runner import is_pid_alive
@@ -1219,13 +1447,34 @@ def doctor(fix: bool):
         table.add_row("Restorability Scores", "[green][OK][/green]", "All runs scored")
 
     # 5. Check for Swallowed Fatal Errors (Completed runs with fatal CUDA/OOM logs)
+    from qr.error_detector import analyze_run_integrity, load_ignore_patterns
+
+    ignore_patterns = load_ignore_patterns(qr_dir)
     swallowed_error_runs = []
     for r in runs:
         if r.status == "completed" and r.exit_code == 0:
             storage = RunStorage(qr_dir, r.run_id)
-            match = scan_logs_for_fatal_errors(storage.stderr_path, storage.stdout_path)
-            if match:
-                swallowed_error_runs.append((r, match))
+            preserved_tel_diags = [d for d in (r.diagnostics or []) if d.source == "telemetry.jsonl"]
+            diags = analyze_run_integrity(
+                exit_code=r.exit_code,
+                stderr_path=storage.stderr_path,
+                stdout_path=storage.stdout_path,
+                metrics_path=storage.metrics_path,
+                artifacts_path=storage.artifacts_path,
+                manifest_cwd=Path(r.cwd) if r.cwd else None,
+                live_diagnostics=None,
+                telemetry_diagnostics=preserved_tel_diags,
+                ignore_patterns=ignore_patterns,
+            )
+            fatal_list = [d for d in diags if d.severity == "fatal"]
+            # Respect prior live cross-stream classification of a handled traceback (B6):
+            # if live inspection already downgraded it to `caught_traceback` and disk fallback only
+            # sees generic `uncaught_traceback` (no concrete CUDA/OOM/NCCL/fatal rule), keep completed.
+            had_live_caught_tb = any(d.category == "caught_traceback" for d in (r.diagnostics or []))
+            if had_live_caught_tb and fatal_list and all(d.category == "uncaught_traceback" for d in fatal_list):
+                fatal_list = []
+            if fatal_list:
+                swallowed_error_runs.append((r, diags, fatal_list[0]))
 
     if swallowed_error_runs:
         st_color = "[yellow]REPAIRED[/yellow]" if fix else "[red][FATAL LOGS][/red]"
@@ -1236,9 +1485,10 @@ def doctor(fix: bool):
         )
         if fix:
             from qr.scoring import calculate_restorability_score
-            for r, match in swallowed_error_runs:
+            for r, diags, primary_fatal in swallowed_error_runs:
                 r.status = "failed"
-                r.error_reason = match.summary
+                r.diagnostics = diags
+                r.error_reason = primary_fatal.summary
                 storage = RunStorage(qr_dir, r.run_id)
                 try:
                     report = calculate_restorability_score(r, storage.run_dir)

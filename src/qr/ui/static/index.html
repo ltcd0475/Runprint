@@ -2724,13 +2724,22 @@
 
         <!-- ================= WORKSPACE 1: OVERVIEW ================= -->
         <div class="tab-pane active" id="tab-overview">
-          <!-- Swallowed Error / Runtime Failure Banner -->
+          <!-- Execution Diagnostics & Remediation Card (populated purely via DOM APIs) -->
           <div id="detail-error-banner" style="display:none; background:rgba(239, 68, 68, 0.1); border:1px solid rgba(239, 68, 68, 0.4); border-radius:8px; padding:12px 16px; margin-bottom:16px;">
-            <div style="display:flex; align-items:center; gap:8px; color:#F87171; font-weight:600; font-size:13px; margin-bottom:4px;">
+            <div id="detail-error-title-row" style="display:flex; align-items:center; gap:8px; color:#F87171; font-weight:600; font-size:13px; margin-bottom:6px;">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-              <span>Execution Failure Detected (Anomaly Scanner)</span>
+              <span id="detail-error-title">Execution Diagnostics</span>
             </div>
             <div id="detail-error-reason" style="font-family:var(--font-mono); font-size:12px; color:#FCA5A5; word-break:break-word;"></div>
+            <div id="detail-diagnostics-list" style="display:flex; flex-direction:column; gap:10px; margin-top:6px;"></div>
+          </div>
+          <!-- Compact Runtime Telemetry Summary Strip (populated purely via DOM APIs) -->
+          <div id="detail-telemetry-strip" style="display:none; background:var(--bg-surface); border:1px solid var(--border-card); border-radius:8px; padding:10px 14px; margin-bottom:16px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+            <div style="display:flex; align-items:center; gap:8px; font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.05em; color:var(--text-dim);">
+              <span>Runtime Telemetry</span>
+              <span id="detail-telemetry-samples" style="font-family:var(--font-mono); font-weight:400; color:var(--text-muted);"></span>
+            </div>
+            <div id="detail-telemetry-items" style="display:flex; align-items:center; flex-wrap:wrap; gap:14px; font-family:var(--font-mono); font-size:12px; color:var(--text-main);"></div>
           </div>
           <!-- 4 Executive KPI Hero Cards -->
           <div class="kpi-hero-grid" style="display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; margin-bottom:16px;">
@@ -2941,8 +2950,8 @@
                   </label>
                 </div>
                 <div style="display:flex; gap:4px;">
-                  <button class="pill-btn active" id="btn-cm-mode-norm" onclick="switchCmMode('normalized')">Norm</button>
-                  <button class="pill-btn" id="btn-cm-mode-raw" onclick="switchCmMode('raw')">Raw</button>
+                  <button class="pill-btn active" id="btn-cm-mode-norm" onclick="setConfusionMatrixMode('normalized')">Norm</button>
+                  <button class="pill-btn" id="btn-cm-mode-raw" onclick="setConfusionMatrixMode('raw')">Raw</button>
                 </div>
               </div>
               <div id="confusion-matrix-container" style="min-height:220px; overflow-x:auto;">
@@ -3199,8 +3208,8 @@
                 <span id="packages-count-badge" style="font-size:11px; background:rgba(255,255,255,0.06); padding:1px 6px; border-radius:4px; color:var(--text-secondary);">0</span>
               </div>
               <div style="display:flex; align-items:center; gap:6px;">
-                <button class="pill-btn active" id="btn-pkg-direct" onclick="switchPackageMode('direct')" style="font-size:11px; padding:2px 8px;">Direct</button>
-                <button class="pill-btn" id="btn-pkg-lock" onclick="switchPackageMode('lock')" style="font-size:11px; padding:2px 8px;">Lockfile</button>
+                <button class="pill-btn active" id="btn-pkg-direct" onclick="setPackageViewMode('direct')" style="font-size:11px; padding:2px 8px;">Direct</button>
+                <button class="pill-btn" id="btn-pkg-lock" onclick="setPackageViewMode('lock')" style="font-size:11px; padding:2px 8px;">Lockfile</button>
                 <input type="text" id="filter-packages" placeholder="Search package..." oninput="renderPackagesViewer()" style="background:var(--bg-surface); border:1px solid var(--border-card); color:var(--text-main); font-size:11px; padding:3px 8px; border-radius:4px; width:140px;">
               </div>
             </div>
@@ -3278,7 +3287,7 @@
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <button class="btn btn-secondary" onclick="clearConsoleLog()" style="font-size:11px; padding:2px 8px;">Clear</button>
-                <button class="btn btn-secondary" onclick="copyConsoleLog()" style="font-size:11px; padding:2px 8px;">Copy Log</button>
+                <button class="btn btn-secondary" onclick="copyConsoleLogs()" style="font-size:11px; padding:2px 8px;">Copy Log</button>
               </div>
             </div>
             <pre id="console-output-pane" style="flex:1; background:#09090B; color:#E4E4E7; font-family:var(--font-mono); font-size:12px; line-height:1.5; padding:14px; margin:0; overflow-y:auto; white-space:pre-wrap;"></pre>
@@ -4188,8 +4197,8 @@
       // HTML escape raw input first to avoid script injection
       let html = escapeHtml(text);
 
-      // Handle ANSI color escape codes like \x1b[1;36m or \u001b[32m or [1;36m
-      html = html.replace(/(?:\x1b\[|\u001b\[|\[)([\d;]+)m/g, (match, codes) => {
+      // Handle ANSI color escape codes like \x1b[1;36m or \u001b[32m (require ESC prefix)
+      html = html.replace(/(?:\x1b\[|\u001b\[)([\d;]+)m/g, (match, codes) => {
         const parts = codes.split(';');
         if (parts.includes('0') || parts.includes('00')) {
           return '</span>';
@@ -4252,10 +4261,17 @@
         currentDetailTags.forEach(t => {
           const chip = document.createElement('span');
           chip.className = 'tag-chip-detail';
-          chip.innerHTML = `
-            <span onclick="filterByTag('${escapeHtml(t)}', event)" title="Filter by tag '${escapeHtml(t)}'">${escapeHtml(t)}</span>
-            <span class="tag-remove-btn" onclick="removeRunTag('${escapeHtml(t)}', event)" title="Remove tag">&times;</span>
-          `;
+          const lbl = document.createElement('span');
+          lbl.textContent = t;
+          lbl.title = `Filter by tag '${t}'`;
+          lbl.addEventListener('click', (ev) => filterByTag(t, ev));
+          const rmBtn = document.createElement('span');
+          rmBtn.className = 'tag-remove-btn';
+          rmBtn.title = 'Remove tag';
+          rmBtn.textContent = '\u00D7';
+          rmBtn.addEventListener('click', (ev) => removeRunTag(t, ev));
+          chip.appendChild(lbl);
+          chip.appendChild(rmBtn);
           tagsRow.appendChild(chip);
         });
       } else {
@@ -4541,7 +4557,7 @@
         else if (typeof tags === 'string' && tags.trim()) tagsArr = tags.split(',').map(t => t.trim()).filter(Boolean);
         if (tagsArr.length === 0) return '';
         return `<div class="run-tags-list" style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">` +
-          tagsArr.map(t => `<span class="tag-pill" onclick="filterByTag('${escapeHtml(t)}', event)" title="Filter by tag: ${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('') +
+          tagsArr.map(t => `<span class="tag-pill" data-tag="${escapeHtml(t)}" title="Filter by tag: ${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('') +
           `</div>`;
       }
 
@@ -4565,6 +4581,7 @@
         const tagsHtml = buildTagsHtml(r.tags);
         const scriptName = resolveRunScriptName(r);
         const durationStr = r.duration_seconds !== undefined && r.duration_seconds !== null ? (r.duration_seconds.toFixed(2) + 's') : '-';
+        const safeStatusClass = String(r.status || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '');
         const projectBadge = (r.project_name && (isWorkspaceMode || (workspaceProjects && workspaceProjects.length > 1)))
           ? `<span class="badge" style="font-size:10px; padding:1px 5px; background:rgba(99,102,241,0.15); color:var(--color-indigo); border:1px solid rgba(99,102,241,0.3); border-radius:3px; margin-left:4px; font-weight:600;" title="Project: ${escapeHtml(r.project_name)}">📁 ${escapeHtml(r.project_name)}</span>`
           : '';
@@ -4572,10 +4589,10 @@
         card.innerHTML = `
           <div class="run-card-top">
             <div class="run-id-row">
-              <input type="checkbox" ${isChecked ? 'checked' : ''} onclick="toggleCompareCheck('${r.run_id}', event)">
-              <span class="status-dot status-dot-${r.status}"></span>
-              <span class="run-id-title">${r.run_id}</span>
-              <span class="ver-badge">${verStr}</span>
+              <input type="checkbox" class="run-compare-chk" ${isChecked ? 'checked' : ''}>
+              <span class="status-dot status-dot-${safeStatusClass}"></span>
+              <span class="run-id-title">${escapeHtml(r.run_id)}</span>
+              <span class="ver-badge">${escapeHtml(verStr)}</span>
               ${r.error_reason ? `<span title="${escapeHtml(r.error_reason)}" style="margin-left:3px; cursor:help; font-size:11px;">⚠️</span>` : ''}
               ${projectBadge}
               ${r.parent_run_id ? '<span style="font-size:10px; color:var(--text-dim); font-weight:600;">(Fork)</span>' : ''}
@@ -4591,6 +4608,11 @@
           </div>
           ${tagsHtml}
         `;
+        const cmpChk = card.querySelector('.run-compare-chk');
+        if (cmpChk) cmpChk.addEventListener('click', (ev) => toggleCompareCheck(r.run_id, ev));
+        card.querySelectorAll('.tag-pill').forEach(el => {
+          el.addEventListener('click', (ev) => filterByTag(el.dataset.tag, ev));
+        });
         return card;
       }
 
@@ -4792,6 +4814,243 @@
       if (cardsGrid) cardsGrid.innerHTML = '';
       const extremaTbody = document.getElementById('metrics-extrema-tbody');
       if (extremaTbody) extremaTbody.innerHTML = '';
+      const errBanner = document.getElementById('detail-error-banner');
+      if (errBanner) errBanner.style.display = 'none';
+      const errReason = document.getElementById('detail-error-reason');
+      if (errReason) errReason.textContent = '';
+      const diagList = document.getElementById('detail-diagnostics-list');
+      if (diagList) diagList.replaceChildren();
+      const telStrip = document.getElementById('detail-telemetry-strip');
+      if (telStrip) telStrip.style.display = 'none';
+      const telItems = document.getElementById('detail-telemetry-items');
+      if (telItems) telItems.replaceChildren();
+      const telSamples = document.getElementById('detail-telemetry-samples');
+      if (telSamples) telSamples.textContent = '';
+    }
+
+    function renderDiagnosticsCard(manifest) {
+      const errBanner = document.getElementById('detail-error-banner');
+      const errTitleRow = document.getElementById('detail-error-title-row');
+      const errTitle = document.getElementById('detail-error-title');
+      const errReason = document.getElementById('detail-error-reason');
+      const diagList = document.getElementById('detail-diagnostics-list');
+      if (!errBanner || !errReason || !diagList) return;
+
+      const diags = Array.isArray(manifest && manifest.diagnostics) ? manifest.diagnostics : [];
+      const fallbackReason = manifest && manifest.error_reason ? String(manifest.error_reason) : '';
+
+      diagList.replaceChildren();
+      errReason.textContent = '';
+
+      if (diags.length === 0 && !fallbackReason) {
+        errBanner.style.display = 'none';
+        return;
+      }
+
+      const SEV_STYLES = {
+        fatal: { bg: 'rgba(239, 68, 68, 0.1)', border: 'rgba(239, 68, 68, 0.4)', fg: '#F87171', badgeBg: 'rgba(239, 68, 68, 0.2)' },
+        anomaly: { bg: 'rgba(249, 115, 22, 0.1)', border: 'rgba(249, 115, 22, 0.4)', fg: '#FB923C', badgeBg: 'rgba(249, 115, 22, 0.2)' },
+        warning: { bg: 'rgba(234, 179, 8, 0.1)', border: 'rgba(234, 179, 8, 0.4)', fg: '#FACC15', badgeBg: 'rgba(234, 179, 8, 0.2)' }
+      };
+
+      const hasFatal = diags.some(d => d && d.severity === 'fatal') || (diags.length === 0 && Boolean(fallbackReason));
+      const hasAnomaly = diags.some(d => d && d.severity === 'anomaly');
+      const topStyle = hasFatal ? SEV_STYLES.fatal : (hasAnomaly ? SEV_STYLES.anomaly : SEV_STYLES.warning);
+
+      errBanner.style.background = topStyle.bg;
+      errBanner.style.borderColor = topStyle.border;
+      if (errTitleRow) errTitleRow.style.color = topStyle.fg;
+      if (errTitle) {
+        errTitle.textContent = hasFatal
+          ? 'Execution Failure Detected (Integrity Engine)'
+          : (hasAnomaly ? 'Execution Anomaly Detected' : 'Execution Integrity Notices');
+      }
+
+      if (diags.length === 0) {
+        errReason.textContent = fallbackReason;
+        errBanner.style.display = 'block';
+        return;
+      }
+
+      diags.forEach(d => {
+        if (!d || typeof d !== 'object') return;
+        const sevKey = Object.prototype.hasOwnProperty.call(SEV_STYLES, d.severity) ? d.severity : 'warning';
+        const sty = SEV_STYLES[sevKey];
+
+        const item = document.createElement('div');
+        item.style.padding = '8px 10px';
+        item.style.borderRadius = '6px';
+        item.style.background = 'rgba(0, 0, 0, 0.18)';
+        item.style.borderLeft = `3px solid ${sty.fg}`;
+
+        const head = document.createElement('div');
+        head.style.display = 'flex';
+        head.style.alignItems = 'center';
+        head.style.flexWrap = 'wrap';
+        head.style.gap = '6px';
+        head.style.marginBottom = '4px';
+
+        const sevPill = document.createElement('span');
+        sevPill.textContent = sevKey.toUpperCase();
+        sevPill.style.fontSize = '10px';
+        sevPill.style.fontWeight = '700';
+        sevPill.style.padding = '1px 6px';
+        sevPill.style.borderRadius = '4px';
+        sevPill.style.background = sty.badgeBg;
+        sevPill.style.color = sty.fg;
+        head.appendChild(sevPill);
+
+        const catEl = document.createElement('span');
+        catEl.textContent = String(d.category || 'diagnostic');
+        catEl.style.fontFamily = 'var(--font-mono)';
+        catEl.style.fontSize = '12px';
+        catEl.style.fontWeight = '600';
+        catEl.style.color = 'var(--text-main)';
+        head.appendChild(catEl);
+
+        if (d.source) {
+          const srcEl = document.createElement('span');
+          srcEl.textContent = d.line_number ? `${d.source}:${d.line_number}` : String(d.source);
+          srcEl.style.fontFamily = 'var(--font-mono)';
+          srcEl.style.fontSize = '11px';
+          srcEl.style.color = 'var(--text-muted)';
+          head.appendChild(srcEl);
+        }
+        item.appendChild(head);
+
+        const sumEl = document.createElement('div');
+        sumEl.textContent = String(d.summary || d.matched_text || '');
+        sumEl.style.fontFamily = 'var(--font-mono)';
+        sumEl.style.fontSize = '12px';
+        sumEl.style.color = 'var(--text-secondary)';
+        sumEl.style.wordBreak = 'break-word';
+        item.appendChild(sumEl);
+
+        if (Array.isArray(d.remediation_hints) && d.remediation_hints.length > 0) {
+          const hintsBox = document.createElement('ul');
+          hintsBox.style.margin = '6px 0 0 16px';
+          hintsBox.style.padding = '0';
+          hintsBox.style.fontSize = '11.5px';
+          hintsBox.style.color = 'var(--color-cyan)';
+          d.remediation_hints.forEach(h => {
+            const li = document.createElement('li');
+            li.textContent = String(h);
+            li.style.marginBottom = '2px';
+            hintsBox.appendChild(li);
+          });
+          item.appendChild(hintsBox);
+        }
+
+        if (Array.isArray(d.context_lines) && d.context_lines.length > 0) {
+          const det = document.createElement('details');
+          det.style.marginTop = '6px';
+          const summ = document.createElement('summary');
+          summ.textContent = `Context (${d.context_lines.length} lines)`;
+          summ.style.cursor = 'pointer';
+          summ.style.fontSize = '11px';
+          summ.style.color = 'var(--text-muted)';
+          det.appendChild(summ);
+
+          const pre = document.createElement('pre');
+          pre.textContent = d.context_lines.map(l => String(l)).join('\n');
+          pre.style.margin = '4px 0 0 0';
+          pre.style.padding = '8px';
+          pre.style.borderRadius = '4px';
+          pre.style.background = 'rgba(0, 0, 0, 0.35)';
+          pre.style.fontFamily = 'var(--font-mono)';
+          pre.style.fontSize = '11px';
+          pre.style.overflowX = 'auto';
+          pre.style.color = 'var(--text-secondary)';
+          det.appendChild(pre);
+          item.appendChild(det);
+        }
+
+        diagList.appendChild(item);
+      });
+
+      errBanner.style.display = 'block';
+    }
+
+    function renderTelemetryStrip(ts) {
+      const strip = document.getElementById('detail-telemetry-strip');
+      const itemsEl = document.getElementById('detail-telemetry-items');
+      const samplesEl = document.getElementById('detail-telemetry-samples');
+      if (!strip || !itemsEl) return;
+
+      itemsEl.replaceChildren();
+      if (!ts || typeof ts !== 'object' || (!ts.samples_count && !ts.hung_detected)) {
+        strip.style.display = 'none';
+        return;
+      }
+
+      if (samplesEl) {
+        samplesEl.textContent = ts.samples_count ? `(${ts.samples_count} samples)` : '';
+      }
+
+      const addChip = (label, val, accentColor) => {
+        const chip = document.createElement('span');
+        chip.style.display = 'inline-flex';
+        chip.style.alignItems = 'center';
+        chip.style.gap = '4px';
+        const lbl = document.createElement('span');
+        lbl.textContent = label + ':';
+        lbl.style.color = 'var(--text-muted)';
+        const vEl = document.createElement('span');
+        vEl.textContent = val;
+        if (accentColor) vEl.style.color = accentColor;
+        chip.appendChild(lbl);
+        chip.appendChild(vEl);
+        itemsEl.appendChild(chip);
+      };
+
+      if (ts.vram_peak_mb !== null && ts.vram_peak_mb !== undefined) {
+        const vramTxt = (ts.vram_total_mb !== null && ts.vram_total_mb !== undefined)
+          ? `${Math.round(ts.vram_peak_mb)} / ${Math.round(ts.vram_total_mb)} MB`
+          : `${Math.round(ts.vram_peak_mb)} MB`;
+        addChip('Peak VRAM', vramTxt, 'var(--color-cyan)');
+      }
+      if (ts.gpu_util_avg !== null && ts.gpu_util_avg !== undefined) {
+        const maxU = (ts.gpu_util_max !== null && ts.gpu_util_max !== undefined) ? ts.gpu_util_max : ts.gpu_util_avg;
+        addChip('GPU Util', `${Number(ts.gpu_util_avg).toFixed(1)}% avg / ${Number(maxU).toFixed(0)}% max`, 'var(--color-emerald)');
+      }
+      if (ts.process_rss_peak_mb !== null && ts.process_rss_peak_mb !== undefined) {
+        addChip('Peak RSS', `${Number(ts.process_rss_peak_mb).toFixed(1)} MB`, null);
+      }
+      if (ts.gpu_power_avg_w !== null && ts.gpu_power_avg_w !== undefined) {
+        addChip('Power', `${Number(ts.gpu_power_avg_w).toFixed(1)}W`, null);
+      }
+      if (ts.gpu_temp_max_c !== null && ts.gpu_temp_max_c !== undefined) {
+        addChip('Max Temp', `${Math.round(ts.gpu_temp_max_c)}°C`, null);
+      }
+      if (ts.dataloader_bottleneck) {
+        const badge = document.createElement('span');
+        badge.textContent = '⚠ DataLoader Bottleneck';
+        badge.style.padding = '2px 7px';
+        badge.style.borderRadius = '4px';
+        badge.style.background = 'rgba(234, 179, 8, 0.18)';
+        badge.style.color = '#FACC15';
+        badge.style.fontSize = '11px';
+        itemsEl.appendChild(badge);
+      }
+      if (ts.hung_detected) {
+        const badge = document.createElement('span');
+        badge.textContent = '⚠ Hang Detected';
+        badge.style.padding = '2px 7px';
+        badge.style.borderRadius = '4px';
+        badge.style.background = 'rgba(239, 68, 68, 0.18)';
+        badge.style.color = '#F87171';
+        badge.style.fontSize = '11px';
+        itemsEl.appendChild(badge);
+      }
+
+      strip.style.display = itemsEl.childNodes.length > 0 ? 'flex' : 'none';
+    }
+
+    function getActiveProjectQuery() {
+      if (isWorkspaceMode && typeof currentSelectedProject !== 'undefined' && currentSelectedProject && currentSelectedProject !== '__all__') {
+        return `?project=${encodeURIComponent(currentSelectedProject)}`;
+      }
+      return '';
     }
 
     async function selectRun(runId) {
@@ -4805,9 +5064,11 @@
       }
 
       try {
-        const res = await fetch(`/api/runs/${runId}`);
+        const projParam = getActiveProjectQuery();
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}${projParam}`);
         if (!res.ok) return;
         const data = await res.json();
+        if (selectedRunId !== runId) return;
         selectedRunDetail = data;
 
         // Update Hero KPI Metrics Strip
@@ -4816,23 +5077,24 @@
         // Render Detail Header Run ID & Badges
         document.getElementById('detail-run-id').textContent = data.manifest.run_id;
         const stBadge = document.getElementById('detail-status-badge');
-        stBadge.className = `status-badge status-${data.manifest.status}`;
-        let statusLabel = data.manifest.status;
+        const safeStatus = String(data.manifest.status || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '');
+        stBadge.className = `status-badge status-${safeStatus}`;
+        let statusLabel = String(data.manifest.status || 'unknown');
         if (data.manifest.status === 'failed' && data.manifest.exit_code === 0 && data.manifest.error_reason) {
           statusLabel = 'failed (exit=0 override)';
         }
-        stBadge.innerHTML = `<span style="width:6px; height:6px; border-radius:50%; background:currentColor; display:inline-block;"></span> ${statusLabel}`;
+        stBadge.replaceChildren();
+        const stDot = document.createElement('span');
+        stDot.style.width = '6px';
+        stDot.style.height = '6px';
+        stDot.style.borderRadius = '50%';
+        stDot.style.background = 'currentColor';
+        stDot.style.display = 'inline-block';
+        stBadge.appendChild(stDot);
+        stBadge.appendChild(document.createTextNode(' ' + statusLabel));
 
-        const errBanner = document.getElementById('detail-error-banner');
-        const errReason = document.getElementById('detail-error-reason');
-        if (errBanner && errReason) {
-          if (data.manifest.error_reason) {
-            errBanner.style.display = 'block';
-            errReason.textContent = data.manifest.error_reason;
-          } else {
-            errBanner.style.display = 'none';
-          }
-        }
+        renderDiagnosticsCard(data.manifest);
+        renderTelemetryStrip(data.manifest.telemetry_summary);
 
         const parentBadge = document.getElementById('detail-parent-badge');
         if (data.manifest.parent_run_id) {
@@ -5042,8 +5304,13 @@
 
       if (isRunning) {
         // Use Server-Sent Events (SSE)
-        sseEventSource = new EventSource(`/api/stream/${runId}`);
+        const projParam = getActiveProjectQuery();
+        sseEventSource = new EventSource(`/api/stream/${encodeURIComponent(runId)}${projParam}`);
         sseEventSource.onmessage = (e) => {
+          if (selectedRunId !== runId) {
+            if (sseEventSource) sseEventSource.close();
+            return;
+          }
           try {
             const msg = JSON.parse(e.data);
             if (msg.type === 'line') {
@@ -5061,12 +5328,16 @@
       } else {
         // Load static logs
         try {
-          const res = await fetch(`/api/runs/${runId}/logs`);
+          const projParam = getActiveProjectQuery();
+          const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/logs${projParam}`);
+          if (selectedRunId !== runId) return;
           const data = await res.json();
+          if (selectedRunId !== runId) return;
           const raw = data.stdout || (data.stderr ? `STDERR:\n${data.stderr}` : 'No logs recorded.');
           pane.innerHTML = ansiToHtml(raw);
           autoScrollConsole();
         } catch (e) {
+          if (selectedRunId !== runId) return;
           pane.textContent = 'Error loading logs.';
         }
       }
@@ -5103,8 +5374,11 @@
       renderModelArchitectureCard(modelStats);
 
       try {
-        const res = await fetch(`/api/runs/${runId}/metrics`);
+        const projParam = getActiveProjectQuery();
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/metrics${projParam}`);
+        if (selectedRunId !== runId) return;
         const data = await res.json();
+        if (selectedRunId !== runId) return;
         currentMetricsData = data.metrics || [];
         currentMainKeys = data.main_keys || [];
 
@@ -5462,7 +5736,7 @@
           <div class="kpi-pill">
             <span style="color:var(--text-muted);">Best Loss:</span>
             <span class="kpi-pill-val" style="color:var(--color-cyan);">${bestLoss.toFixed(4)}</span>
-            <span class="kpi-pill-sub">(${bestLossKey} @ step ${bestLossStep})</span>
+            <span class="kpi-pill-sub">(${escapeHtml(String(bestLossKey))} @ step ${escapeHtml(String(bestLossStep))})</span>
           </div>
         `;
       }
@@ -5471,7 +5745,7 @@
           <div class="kpi-pill">
             <span style="color:var(--text-muted);">Best Performance:</span>
             <span class="kpi-pill-val" style="color:var(--color-emerald);">${bestAcc.toFixed(4)}</span>
-            <span class="kpi-pill-sub">(${bestAccKey} @ step ${bestAccStep})</span>
+            <span class="kpi-pill-sub">(${escapeHtml(String(bestAccKey))} @ step ${escapeHtml(String(bestAccStep))})</span>
           </div>
         `;
       }
@@ -5728,7 +6002,7 @@
       }
 
       if (validSeries.length === 0) {
-        const stageMsg = currentStageFilter !== 'all' ? ` in stage "${currentStageFilter}"` : '';
+        const stageMsg = currentStageFilter !== 'all' ? ` in stage "${escapeHtml(currentStageFilter)}"` : '';
         svg.innerHTML = `<text x="225" y="105" fill="#71717A" font-size="12" font-family="JetBrains Mono" text-anchor="middle">No loss curves${stageMsg}</text>`;
         return;
       }
@@ -5896,7 +6170,7 @@
           const epVal = prime.epoch !== undefined ? prime.epoch : '-';
 
           let ttHtml = `<div style="color:var(--text-muted); font-size:10px; margin-bottom:5px; border-bottom:1px solid var(--border-card); padding-bottom:3px; font-family:var(--font-mono); display:flex; justify-content:space-between; align-items:center;">
-            <span>Step ${stepVal} • Epoch ${epVal}</span>
+            <span>Step ${escapeHtml(String(stepVal))} • Epoch ${escapeHtml(String(epVal))}</span>
             ${prime.tag ? '<span class="badge" style="font-size:9px; background:rgba(6,182,212,0.15); color:var(--color-cyan); padding:0 4px;">' + escapeHtml(prime.tag) + '</span>' : ''}
           </div>`;
 
@@ -5990,7 +6264,7 @@
       }
 
       if (validSeries.length === 0) {
-        const stageMsg = currentStageFilter !== 'all' ? ` in stage "${currentStageFilter}"` : '';
+        const stageMsg = currentStageFilter !== 'all' ? ` in stage "${escapeHtml(currentStageFilter)}"` : '';
         svg.innerHTML = `<text x="225" y="105" fill="#71717A" font-size="12" font-family="JetBrains Mono" text-anchor="middle">No accuracy/score curves${stageMsg}</text>`;
         return;
       }
@@ -6156,7 +6430,7 @@
           const epVal = prime.epoch !== undefined ? prime.epoch : '-';
 
           let ttHtml = `<div style="color:var(--text-muted); font-size:10px; margin-bottom:5px; border-bottom:1px solid var(--border-card); padding-bottom:3px; font-family:var(--font-mono); display:flex; justify-content:space-between; align-items:center;">
-            <span>Step ${stepVal} • Epoch ${epVal}</span>
+            <span>Step ${escapeHtml(String(stepVal))} • Epoch ${escapeHtml(String(epVal))}</span>
             ${prime.tag ? '<span class="badge" style="font-size:9px; background:rgba(6,182,212,0.15); color:var(--color-cyan); padding:0 4px;">' + escapeHtml(prime.tag) + '</span>' : ''}
           </div>`;
 
@@ -6222,7 +6496,7 @@
 
       const validSeries = activeKeys.filter(k => seriesData[k].length > 0);
       if (validSeries.length === 0) {
-        const stageMsg = currentStageFilter !== 'all' ? ` in stage "${currentStageFilter}"` : '';
+        const stageMsg = currentStageFilter !== 'all' ? ` in stage "${escapeHtml(currentStageFilter)}"` : '';
         svg.innerHTML = `<text x="400" y="120" fill="#71717A" font-size="13" text-anchor="middle">No data points for selected series${stageMsg}</text>`;
         return;
       }
@@ -6364,7 +6638,7 @@
           const epVal = prime.epoch !== undefined ? prime.epoch : '-';
 
           let ttHtml = `<div style="color:var(--text-muted); font-size:10px; margin-bottom:5px; border-bottom:1px solid var(--border-card); padding-bottom:3px; font-family:var(--font-mono); display:flex; justify-content:space-between; align-items:center;">
-            <span>Step ${stepVal} • Epoch ${epVal}</span>
+            <span>Step ${escapeHtml(String(stepVal))} • Epoch ${escapeHtml(String(epVal))}</span>
             ${prime.tag ? '<span class="badge" style="font-size:9px; background:rgba(6,182,212,0.15); color:var(--color-cyan); padding:0 4px;">' + escapeHtml(prime.tag) + '</span>' : ''}
           </div>`;
 
@@ -6652,8 +6926,8 @@
         <div style="display:flex; align-items:center; gap:8px; padding:6px 10px; background:rgba(255,255,255,0.02); border-bottom:1px solid var(--border-subtle); flex-wrap:wrap; font-size:11.5px; font-family:var(--font-mono);">
           <span class="badge" style="background:rgba(6,182,212,0.12); color:var(--color-cyan); border:1px solid rgba(6,182,212,0.3); font-size:10.5px;">PROGRESS: ${escapeHtml(tag)}</span>
           <span style="color:var(--text-secondary);">${rows.length} records</span>
-          ${minLoss !== Infinity ? `<span style="color:var(--text-dim); margin-left:6px;">• Min Loss: <strong style="color:var(--color-cyan);">${minLoss.toFixed(4)}</strong> (@ step ${minLossStep})</span>` : ''}
-          ${maxAcc !== -Infinity ? `<span style="color:var(--text-dim); margin-left:6px;">• Max Acc: <strong style="color:var(--color-emerald);">${maxAcc.toFixed(4)}</strong> (@ step ${maxAccStep})</span>` : ''}
+          ${minLoss !== Infinity ? `<span style="color:var(--text-dim); margin-left:6px;">• Min Loss: <strong style="color:var(--color-cyan);">${minLoss.toFixed(4)}</strong> (@ step ${escapeHtml(String(minLossStep))})</span>` : ''}
+          ${maxAcc !== -Infinity ? `<span style="color:var(--text-dim); margin-left:6px;">• Max Acc: <strong style="color:var(--color-emerald);">${maxAcc.toFixed(4)}</strong> (@ step ${escapeHtml(String(maxAccStep))})</span>` : ''}
           ${filteredRows.length !== rows.length ? `<span style="color:var(--color-cyan); margin-left:auto;">(${filteredRows.length} matching search)</span>` : ''}
         </div>
       `;
@@ -6681,8 +6955,8 @@
           const stepVal = r.step !== undefined ? r.step : (r._origIdx !== undefined ? r._origIdx : rowIdx);
           const epVal = r.epoch !== undefined ? (currentIsZeroBasedEpoch ? r.epoch + 1 : r.epoch) : '-';
           tableHtml += `<tr style="border-bottom:1px solid rgba(255,255,255,0.04);">
-            <td style="padding:5px 10px; font-family:var(--font-mono); font-weight:600; color:var(--text-main);">${stepVal}</td>
-            <td style="padding:5px 10px; font-family:var(--font-mono); color:var(--color-cyan); font-size:11px;">Epoch ${epVal}</td>
+            <td style="padding:5px 10px; font-family:var(--font-mono); font-weight:600; color:var(--text-main);">${escapeHtml(String(stepVal))}</td>
+            <td style="padding:5px 10px; font-family:var(--font-mono); color:var(--color-cyan); font-size:11px;">Epoch ${escapeHtml(String(epVal))}</td>
           `;
           metricCols.forEach(col => {
             const val = r[col];
@@ -6711,7 +6985,7 @@
         <div style="display:flex; align-items:center; gap:8px; padding:6px 10px; background:rgba(255,255,255,0.02); border-bottom:1px solid var(--border-subtle); flex-wrap:wrap; font-size:11.5px; font-family:var(--font-mono);">
           <span class="badge" style="background:rgba(168,85,247,0.15); color:#A855F7; border:1px solid rgba(168,85,247,0.35); font-size:10.5px;">SNAPSHOT: ${escapeHtml(tag)}</span>
           <span style="color:var(--text-secondary);">1 final evaluation point</span>
-          <span style="color:var(--text-dim); margin-left:auto;">Evaluated at Step ${stepVal} • Epoch ${epVal}</span>
+          <span style="color:var(--text-dim); margin-left:auto;">Evaluated at Step ${escapeHtml(String(stepVal))} • Epoch ${escapeHtml(String(epVal))}</span>
         </div>
       `;
 
@@ -6730,8 +7004,8 @@
             </thead>
             <tbody>
               <tr style="border-bottom:1px solid rgba(255,255,255,0.04); background:rgba(168,85,247,0.03);">
-                <td style="padding:8px 12px; font-family:var(--font-mono); font-weight:700; color:var(--text-main); font-size:12px;">${stepVal}</td>
-                <td style="padding:8px 12px; font-family:var(--font-mono); color:var(--color-cyan); font-size:12px;">Epoch ${epVal}</td>
+                <td style="padding:8px 12px; font-family:var(--font-mono); font-weight:700; color:var(--text-main); font-size:12px;">${escapeHtml(String(stepVal))}</td>
+                <td style="padding:8px 12px; font-family:var(--font-mono); color:var(--color-cyan); font-size:12px;">Epoch ${escapeHtml(String(epVal))}</td>
                 ${metricCols.map(col => {
                   const val = r[col];
                   return `<td class="metric-col-td" style="padding:8px 12px; text-align:right; font-family:var(--font-mono); color:var(--text-main); font-weight:700; font-size:12px;">${typeof val === 'number' ? val.toFixed(4) : '-'}</td>`;
@@ -6975,7 +7249,7 @@
         const keyLabel = compareAxis === 'epoch' ? `Epoch ${k}` : `Step ${k}`;
 
         headerHtml += `<tr style="border-bottom:1px solid rgba(255,255,255,0.04);">
-          <td style="padding:5px 10px; font-family:var(--font-mono); font-weight:600; color:var(--text-main);">${keyLabel}</td>
+          <td style="padding:5px 10px; font-family:var(--font-mono); font-weight:600; color:var(--text-main);">${escapeHtml(String(keyLabel))}</td>
         `;
 
         sharedCols.forEach(col => {
@@ -7113,7 +7387,9 @@
       const evalDetailsSec = document.getElementById('eval-details-section');
 
       try {
-        const res = await fetch(`/api/runs/${runId}/eval`);
+        const projParam = getActiveProjectQuery();
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/eval${projParam}`);
+        if (selectedRunId !== runId) return;
         if (!res.ok) {
           if (emptyState) emptyState.style.display = 'block';
           if (contentCont) contentCont.style.display = 'none';
@@ -7122,6 +7398,7 @@
           return;
         }
         const data = await res.json();
+        if (selectedRunId !== runId) return;
         currentEvalData = data;
 
         const hasAnyEval = data.has_eval || !!data.classification_report || !!data.confusion_matrix || (data.tables && data.tables.length > 0);
@@ -7306,7 +7583,7 @@
             <td>${renderScoreBar(r.precision)}</td>
             <td>${renderScoreBar(r.recall)}</td>
             <td>${renderScoreBar(r.f1)}</td>
-            <td style="font-family:var(--font-mono); color:var(--text-secondary);">${r.support != null ? r.support : '-'}</td>
+            <td style="font-family:var(--font-mono); color:var(--text-secondary);">${r.support != null ? escapeHtml(String(r.support)) : '-'}</td>
           `;
           tbody.appendChild(tr);
         });
@@ -7328,7 +7605,7 @@
             <tr style="border-top: 1px solid var(--border-card); background:rgba(6,182,212,0.04);">
               <td style="color:var(--color-cyan); font-weight:700;">Accuracy</td>
               <td colspan="3" style="text-align:center;">${renderScoreBar(accuracy)}</td>
-              <td style="font-family:var(--font-mono); color:var(--text-secondary);">${weighted ? (weighted.support || '-') : '-'}</td>
+              <td style="font-family:var(--font-mono); color:var(--text-secondary);">${weighted && weighted.support != null ? escapeHtml(String(weighted.support)) : '-'}</td>
             </tr>
           `;
         }
@@ -7339,7 +7616,7 @@
               <td>${renderScoreBar(macro.precision)}</td>
               <td>${renderScoreBar(macro.recall)}</td>
               <td>${renderScoreBar(macro['f1-score'] ?? macro.f1)}</td>
-              <td style="font-family:var(--font-mono); color:var(--text-secondary);">${macro.support ?? '-'}</td>
+              <td style="font-family:var(--font-mono); color:var(--text-secondary);">${macro.support != null ? escapeHtml(String(macro.support)) : '-'}</td>
             </tr>
           `;
         }
@@ -7350,7 +7627,7 @@
               <td>${renderScoreBar(weighted.precision)}</td>
               <td>${renderScoreBar(weighted.recall)}</td>
               <td>${renderScoreBar(weighted['f1-score'] ?? weighted.f1)}</td>
-              <td style="font-family:var(--font-mono); color:var(--text-secondary);">${weighted.support ?? '-'}</td>
+              <td style="font-family:var(--font-mono); color:var(--text-secondary);">${weighted.support != null ? escapeHtml(String(weighted.support)) : '-'}</td>
             </tr>
           `;
         }
@@ -7812,14 +8089,6 @@
       });
     }
 
-    function filterParamsTable() {
-      const query = document.getElementById('filter-params').value.toLowerCase();
-      const rows = document.querySelectorAll('#params-tbody tr');
-      rows.forEach(r => {
-        r.style.display = r.textContent.toLowerCase().includes(query) ? '' : 'none';
-      });
-    }
-
     // Tab 4: Reproducibility Audit & Git Diff
     async function loadAuditTab(restorability, runId) {
       const grid = document.getElementById('audit-pillars-grid');
@@ -7841,10 +8110,13 @@
         grid.appendChild(card);
       });
 
+      const projParam = getActiveProjectQuery();
       // Load Git Diff
       try {
-        const res = await fetch(`/api/runs/${runId}/diff`);
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/diff${projParam}`);
+        if (selectedRunId !== runId) return;
         const data = await res.json();
+        if (selectedRunId !== runId) return;
         const diffBox = document.getElementById('git-diff-box');
         if (data.diff && data.diff.trim()) {
           diffBox.innerHTML = '';
@@ -7864,8 +8136,10 @@
 
       // Load Minimal Code Footprint (AST Sniffer)
       try {
-        const cRes = await fetch(`/api/runs/${runId}/code`);
+        const cRes = await fetch(`/api/runs/${encodeURIComponent(runId)}/code${projParam}`);
+        if (selectedRunId !== runId) return;
         const cData = await cRes.json();
+        if (selectedRunId !== runId) return;
         const codeBadge = document.getElementById('code-footprint-badge');
         const codeSize = document.getElementById('code-footprint-size');
         const extBox = document.getElementById('code-ext-imports');
@@ -7893,7 +8167,7 @@
                 <span>${escapeHtml(f.path)}</span>
               </td>
               <td style="font-size:12px; color:var(--text-secondary);">${(f.size / 1024).toFixed(1)} KB</td>
-              <td style="font-family:var(--font-mono); font-size:11px; color:var(--text-muted);">${f.sha256 ? f.sha256.substring(0, 16) + '...' : '-'}</td>
+              <td style="font-family:var(--font-mono); font-size:11px; color:var(--text-muted);">${f.sha256 ? escapeHtml(String(f.sha256).substring(0, 16)) + '...' : '-'}</td>
             `;
             tbody.appendChild(tr);
           });
@@ -7946,9 +8220,11 @@
             <td style="font-family:var(--font-mono); font-size:11px;" title="${escapeHtml(fp)}">${escapeHtml(displayFp)}</td>
             <td style="text-align:center;">
               ${previewBtn}
-              <button class="btn btn-secondary" style="padding:2px 8px; font-size:11px;" onclick="copyText('${fp}')">Copy SHA</button>
+              <button class="btn btn-secondary btn-copy-ds-sha" style="padding:2px 8px; font-size:11px;">Copy SHA</button>
             </td>
           `;
+          const copyShaBtn = tr.querySelector('.btn-copy-ds-sha');
+          if (copyShaBtn) copyShaBtn.addEventListener('click', () => copyText(fp));
           dsBody.appendChild(tr);
         });
       }
@@ -8208,26 +8484,26 @@
       const cpuHtml = `
         <div><strong>Model:</strong> ${escapeHtml(cpuDet.model || hw.cpu || 'Unknown CPU')}</div>
         <div><strong>Driver:</strong> ${escapeHtml(cpuDriver)}</div>
-        <div><strong>Cores:</strong> ${physicalCores} physical / ${logicalThreads} threads</div>
-        <div><strong>Max Clock:</strong> ${cpuDet.max_clock_mhz ? cpuDet.max_clock_mhz + ' MHz' : 'N/A'}</div>
-        <div><strong>L3 Cache:</strong> ${cpuDet.l3_cache_kb ? cpuDet.l3_cache_kb + ' KB' : 'N/A'}</div>
-        <div><strong>Sockets:</strong> ${cpuDet.socket || cpuDet.socket_count || 1}</div>
+        <div><strong>Cores:</strong> ${escapeHtml(String(physicalCores))} physical / ${escapeHtml(String(logicalThreads))} threads</div>
+        <div><strong>Max Clock:</strong> ${cpuDet.max_clock_mhz ? escapeHtml(String(cpuDet.max_clock_mhz)) + ' MHz' : 'N/A'}</div>
+        <div><strong>L3 Cache:</strong> ${cpuDet.l3_cache_kb ? escapeHtml(String(cpuDet.l3_cache_kb)) + ' KB' : 'N/A'}</div>
+        <div><strong>Sockets:</strong> ${escapeHtml(String(cpuDet.socket || cpuDet.socket_count || 1))}</div>
       `;
       document.getElementById('diag-cpu-content').innerHTML = cpuHtml;
 
       // RAM
       let ramMods = '';
       if (ramDet.modules && ramDet.modules.length > 0) {
-        ramMods = ramDet.modules.map((m, i) => `<div>&bull; Slot ${m.slot || i+1}: ${m.capacity_gb || '?'} GB ${m.speed_mhz ? '@ ' + m.speed_mhz + ' MHz' : ''} ${m.manufacturer || ''} ${m.part_number ? '(' + m.part_number + ')' : ''}</div>`).join('');
+        ramMods = ramDet.modules.map((m, i) => `<div>&bull; Slot ${escapeHtml(String(m.slot || i+1))}: ${escapeHtml(String(m.capacity_gb || '?'))} GB ${m.speed_mhz ? '@ ' + escapeHtml(String(m.speed_mhz)) + ' MHz' : ''} ${escapeHtml(String(m.manufacturer || ''))} ${m.part_number ? '(' + escapeHtml(String(m.part_number)) + ')' : ''}</div>`).join('');
       } else if (ramDet.part_numbers && ramDet.part_numbers.length > 0) {
-        ramMods = ramDet.part_numbers.map((p, i) => `<div>&bull; Module ${i+1}: ${escapeHtml(p)}</div>`).join('');
+        ramMods = ramDet.part_numbers.map((p, i) => `<div>&bull; Module ${i+1}: ${escapeHtml(String(p))}</div>`).join('');
       }
       const speedVal = ramDet.speed_mhz || ramDet.bus_speed_mhz;
-      const totalRam = typeof hw.ram_gb === 'number' ? hw.ram_gb.toFixed(1) + ' GB' : (ramDet.total_gb ? ramDet.total_gb + ' GB' : (ramDet.total_bytes ? (ramDet.total_bytes / (1024**3)).toFixed(1) + ' GB' : '? GB'));
+      const totalRam = typeof hw.ram_gb === 'number' ? hw.ram_gb.toFixed(1) + ' GB' : (ramDet.total_gb ? String(ramDet.total_gb) + ' GB' : (ramDet.total_bytes ? (ramDet.total_bytes / (1024**3)).toFixed(1) + ' GB' : '? GB'));
       const ramHtml = `
-        <div><strong>Total Capacity:</strong> ${totalRam}</div>
-        <div><strong>Configured Speed:</strong> ${speedVal ? speedVal + ' MHz / MTs' : 'N/A'}</div>
-        <div><strong>Installed Modules:</strong> ${ramDet.module_count || (ramDet.modules ? ramDet.modules.length : (ramDet.part_numbers ? ramDet.part_numbers.length : '?'))} stick(s)</div>
+        <div><strong>Total Capacity:</strong> ${escapeHtml(totalRam)}</div>
+        <div><strong>Configured Speed:</strong> ${speedVal ? escapeHtml(String(speedVal)) + ' MHz / MTs' : 'N/A'}</div>
+        <div><strong>Installed Modules:</strong> ${escapeHtml(String(ramDet.module_count || (ramDet.modules ? ramDet.modules.length : (ramDet.part_numbers ? ramDet.part_numbers.length : '?'))))} stick(s)</div>
         ${ramMods}
       `;
       document.getElementById('diag-ram-content').innerHTML = ramHtml;
@@ -8238,13 +8514,13 @@
         gpuHtml = gpuDet.map((g, i) => {
           const gDriver = g.driver_version || g.driver || hw.gpu_driver || 'N/A';
           const gVramVal = g.vram_mb || g.vram_total_mb || g.memory_total_mb;
-          const gVramStr = gVramVal ? (gVramVal >= 1024 ? (gVramVal / 1024).toFixed(1) + ' GB (' + gVramVal + ' MB)' : gVramVal + ' MB') : 'N/A';
+          const gVramStr = gVramVal ? (Number(gVramVal) >= 1024 ? (Number(gVramVal) / 1024).toFixed(1) + ' GB (' + String(gVramVal) + ' MB)' : String(gVramVal) + ' MB') : 'N/A';
           return `
           <div style="margin-bottom:8px; padding-bottom:6px; border-bottom:1px dashed var(--border-card);">
-            <div><strong>GPU ${i}:</strong> ${escapeHtml(g.name || 'GPU')}</div>
-            <div><strong>Driver:</strong> ${escapeHtml(gDriver)}</div>
-            <div><strong>VRAM:</strong> ${gVramStr}</div>
-            <div><strong>Compute:</strong> ${escapeHtml(g.compute_capability || 'N/A')}</div>
+            <div><strong>GPU ${i}:</strong> ${escapeHtml(String(g.name || 'GPU'))}</div>
+            <div><strong>Driver:</strong> ${escapeHtml(String(gDriver))}</div>
+            <div><strong>VRAM:</strong> ${escapeHtml(gVramStr)}</div>
+            <div><strong>Compute:</strong> ${escapeHtml(String(g.compute_capability || 'N/A'))}</div>
           </div>
         `;
         }).join('');
@@ -8337,7 +8613,7 @@
         pNode.onclick = () => selectRun(parentId);
         pNode.innerHTML = `
           <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase; font-weight:700;">Parent Origin (v1)</div>
-          <div style="font-size:13px; font-weight:700; color:var(--color-cyan); font-family:var(--font-mono);">${parentId}</div>
+          <div style="font-size:13px; font-weight:700; color:var(--color-cyan); font-family:var(--font-mono);">${escapeHtml(String(parentId))}</div>
           <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">Click to view parent</div>
         `;
         flowBox.appendChild(pNode);
@@ -8353,8 +8629,8 @@
       cNode.style.cssText = 'padding:10px 14px; background:rgba(6, 182, 212, 0.15); border:2px solid var(--color-cyan); border-radius:6px; min-width:200px;';
       cNode.innerHTML = `
         <div style="font-size:10px; color:var(--color-cyan); text-transform:uppercase; font-weight:700;">Current Selected Run</div>
-        <div style="font-size:13px; font-weight:700; color:var(--text-main); font-family:var(--font-mono);">${currentId}</div>
-        <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${manifest.status} • Score: ${manifest.restorability_score || '--'}/100</div>
+        <div style="font-size:13px; font-weight:700; color:var(--text-main); font-family:var(--font-mono);">${escapeHtml(String(currentId))}</div>
+        <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${escapeHtml(String(manifest.status || 'unknown'))} • Score: ${escapeHtml(String(manifest.restorability_score ?? '--'))}/100</div>
       `;
       flowBox.appendChild(cNode);
 
@@ -8372,8 +8648,8 @@
           chNode.onclick = () => selectRun(ch.run_id);
           chNode.innerHTML = `
             <div style="font-size:10px; color:var(--color-purple); text-transform:uppercase; font-weight:700;">Rerun Descendant</div>
-            <div style="font-size:13px; font-weight:700; color:var(--text-main); font-family:var(--font-mono);">${ch.run_id}</div>
-            <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${ch.status}</div>
+            <div style="font-size:13px; font-weight:700; color:var(--text-main); font-family:var(--font-mono);">${escapeHtml(String(ch.run_id))}</div>
+            <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${escapeHtml(String(ch.status || 'unknown'))}</div>
           `;
           flowBox.appendChild(chNode);
         });
@@ -8402,21 +8678,26 @@
         const dirtyStr = sr.git_dirty ? '<span style="color:var(--color-amber);">*</span>' : '';
         const durStr = sr.duration_seconds ? `${sr.duration_seconds.toFixed(1)}s` : '-';
         const scoreVal = sr.restorability_score != null ? `${sr.restorability_score}/100` : '-';
+        const safeSrStatus = String(sr.status || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '');
 
         tr.innerHTML = `
-          <td><strong style="color:var(--color-cyan); font-family:var(--font-mono); cursor:pointer;" onclick="selectRun('${sr.run_id}')">${sr.run_id}</strong></td>
-          <td><code>${commitShort}${dirtyStr}</code></td>
-          <td style="font-size:11px; font-family:var(--font-mono); color:var(--text-secondary);" title="${formatDateTime(sr.started_at)}">
-            ${formatDateTime(sr.started_at)} <span style="color:var(--text-muted); font-size:10px;">(${timeAgo(sr.started_at)})</span>
+          <td><strong class="sister-run-link" style="color:var(--color-cyan); font-family:var(--font-mono); cursor:pointer;">${escapeHtml(String(sr.run_id))}</strong></td>
+          <td><code>${escapeHtml(commitShort)}${dirtyStr}</code></td>
+          <td style="font-size:11px; font-family:var(--font-mono); color:var(--text-secondary);" title="${escapeHtml(formatDateTime(sr.started_at))}">
+            ${escapeHtml(formatDateTime(sr.started_at))} <span style="color:var(--text-muted); font-size:10px;">(${escapeHtml(timeAgo(sr.started_at))})</span>
           </td>
-          <td>${durStr}</td>
-          <td><span class="status-badge status-${sr.status}">${sr.status}</span></td>
-          <td><span class="score-badge score-med">${scoreVal}</span></td>
+          <td>${escapeHtml(durStr)}</td>
+          <td><span class="status-badge status-${safeSrStatus}">${escapeHtml(String(sr.status || 'unknown'))}</span></td>
+          <td><span class="score-badge score-med">${escapeHtml(scoreVal)}</span></td>
           <td style="max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); font-size:11px;">${escapeHtml(sr.command || '')}</td>
           <td>
-            <button class="btn btn-secondary" style="padding:2px 8px; font-size:11px;" onclick="compareWithRun('${sr.run_id}')">Compare</button>
+            <button class="btn btn-secondary btn-sister-compare" style="padding:2px 8px; font-size:11px;">Compare</button>
           </td>
         `;
+        const srLink = tr.querySelector('.sister-run-link');
+        if (srLink) srLink.addEventListener('click', () => selectRun(sr.run_id));
+        const cmpBtn = tr.querySelector('.btn-sister-compare');
+        if (cmpBtn) cmpBtn.addEventListener('click', () => compareWithRun(sr.run_id));
         tbody.appendChild(tr);
       });
     }
@@ -8796,8 +9077,10 @@
 
       // 1. Primary Target Metric (Accuracy, F1, etc.)
       let primaryFound = false;
-      if (evalData && evalData.clf_report && typeof evalData.clf_report.accuracy === 'number') {
-        if (primaryValEl) primaryValEl.textContent = (evalData.clf_report.accuracy * 100).toFixed(2) + '%';
+      const evalClf = evalData && (evalData.classification_report || evalData.clf_report);
+      const evalRep = evalClf && typeof evalClf === 'object' ? (evalClf.report || evalClf) : null;
+      if (evalRep && typeof evalRep.accuracy === 'number') {
+        if (primaryValEl) primaryValEl.textContent = (evalRep.accuracy * 100).toFixed(2) + '%';
         if (primaryNameEl) primaryNameEl.textContent = 'Accuracy (Classification)';
         primaryFound = true;
       } else if (currentMetricsData && currentMetricsData.length > 0) {
@@ -8965,8 +9248,8 @@
         }
 
         const inputHtml = p.type === 'bool'
-          ? `<input type="checkbox" class="ast-param-input" data-flag="${p.flag}" ${p.value ? 'checked' : ''} onchange="updateCmdFromAstParams('${scriptPath}')">`
-          : `<input type="text" class="form-input ast-param-input" style="width:160px; padding:4px 8px; font-size:12px;" data-flag="${p.flag}" value="${escapeHtml(String(p.value ?? ''))}" placeholder="${p.code_default ?? ''}" oninput="updateCmdFromAstParams('${scriptPath}')">`;
+          ? `<input type="checkbox" class="ast-param-input" data-flag="${escapeHtml(String(p.flag || ''))}" ${p.value ? 'checked' : ''}>`
+          : `<input type="text" class="form-input ast-param-input" style="width:160px; padding:4px 8px; font-size:12px;" data-flag="${escapeHtml(String(p.flag || ''))}" value="${escapeHtml(String(p.value ?? ''))}" placeholder="${escapeHtml(String(p.code_default ?? ''))}">`;
 
         card.innerHTML = `
           <div>
@@ -8978,6 +9261,10 @@
           </div>
           <div>${inputHtml}</div>
         `;
+        const astInp = card.querySelector('.ast-param-input');
+        if (astInp) {
+          astInp.addEventListener(p.type === 'bool' ? 'change' : 'input', () => updateCmdFromAstParams(scriptPath));
+        }
         list.appendChild(card);
       });
     }
@@ -9318,13 +9605,15 @@
         const mBody = document.getElementById('compare-metrics-tbody');
         mBody.innerHTML = '';
         (data.metrics_diff || []).forEach(m => {
-          const delta = (m.b_latest !== undefined && m.a_latest !== undefined) ? (m.b_latest - m.a_latest) : null;
+          const hasA = typeof m.a_latest === 'number';
+          const hasB = typeof m.b_latest === 'number';
+          const delta = (hasA && hasB) ? (m.b_latest - m.a_latest) : null;
           const tr = document.createElement('tr');
           tr.innerHTML = `
             <td><strong>${escapeHtml(m.metric)}</strong></td>
-            <td>${m.a_latest !== undefined ? m.a_latest.toFixed(4) : '-'}</td>
-            <td>${m.b_latest !== undefined ? m.b_latest.toFixed(4) : '-'}</td>
-            <td style="color:${delta && delta > 0 ? 'var(--color-emerald)' : 'var(--color-amber)'}">
+            <td>${hasA ? m.a_latest.toFixed(4) : '-'}</td>
+            <td>${hasB ? m.b_latest.toFixed(4) : '-'}</td>
+            <td style="color:${delta !== null && delta > 0 ? 'var(--color-emerald)' : 'var(--color-amber)'}">
               ${delta !== null ? (delta > 0 ? `+${delta.toFixed(4)}` : delta.toFixed(4)) : '-'}
             </td>
           `;
@@ -9368,8 +9657,13 @@
 
     // Utility Helpers
     function escapeHtml(str) {
-      if (!str) return '';
-      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function copyText(text) {
@@ -9580,13 +9874,16 @@
             </th>`;
         } else {
           thHtml += `
-            <th class="${classes.join(' ')}" onclick="handleLeaderboardSort('${col.id}')" title="Sort by ${escapeHtml(col.label)}">
+            <th class="${classes.join(' ')} lb-sort-th" data-col-id="${escapeHtml(col.id)}" title="Sort by ${escapeHtml(col.label)}">
               <span>${escapeHtml(col.label)}</span>${sortIcon}
             </th>`;
         }
       });
       thHtml += '</tr>';
       thead.innerHTML = thHtml;
+      thead.querySelectorAll('.lb-sort-th').forEach(th => {
+        th.addEventListener('click', () => handleLeaderboardSort(th.dataset.colId));
+      });
 
       const masterChk = document.getElementById('chk-lb-select-all');
       if (masterChk) masterChk.indeterminate = someSelected;
@@ -9606,13 +9903,13 @@
         const isSelected = selectedForCompare.has(r.run_id);
         const rowClass = isSelected ? 'row-selected' : '';
 
-        rowsHtml += `<tr class="${rowClass}" onclick="onLeaderboardRowClick('${r.run_id}', event)">`;
+        rowsHtml += `<tr class="${rowClass} lb-run-row" data-run-id="${escapeHtml(r.run_id)}">`;
 
         visibleCols.forEach(col => {
           if (col.id === 'select') {
             rowsHtml += `
               <td class="col-sticky-check" onclick="event.stopPropagation()">
-                <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="onLeaderboardCheckboxChange('${r.run_id}', this.checked, event)">
+                <input type="checkbox" class="lb-run-chk" data-run-id="${escapeHtml(r.run_id)}" ${isSelected ? 'checked' : ''}>
               </td>`;
           } else if (col.id === 'rank') {
             rowsHtml += `<td class="col-sticky-rank td-center">${idx + 1}</td>`;
@@ -9705,6 +10002,12 @@
       });
 
       tbody.innerHTML = rowsHtml;
+      tbody.querySelectorAll('.lb-run-row').forEach(tr => {
+        tr.addEventListener('click', (ev) => onLeaderboardRowClick(tr.dataset.runId, ev));
+      });
+      tbody.querySelectorAll('.lb-run-chk').forEach(chk => {
+        chk.addEventListener('change', (ev) => onLeaderboardCheckboxChange(chk.dataset.runId, chk.checked, ev));
+      });
     }
 
     function onLeaderboardRowClick(runId, e) {
@@ -9819,12 +10122,15 @@
         const tag = col.isMetric ? '<span style="font-size:10px; color:var(--color-cyan); margin-left:auto;">metric</span>' : '';
         html += `
           <label class="leaderboard-col-item">
-            <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleLeaderboardCol('${col.id}')">
+            <input type="checkbox" class="lb-col-toggle" data-col-id="${escapeHtml(col.id)}" ${isChecked ? 'checked' : ''}>
             <span>${escapeHtml(col.label)}</span>
             ${tag}
           </label>`;
       });
       container.innerHTML = html;
+      container.querySelectorAll('.lb-col-toggle').forEach(chk => {
+        chk.addEventListener('change', () => toggleLeaderboardCol(chk.dataset.colId));
+      });
     }
 
     function toggleLeaderboardCol(colId) {
@@ -10086,8 +10392,8 @@
         }
 
         const inputHtml = p.type === 'bool'
-          ? `<input type="checkbox" class="studio-ast-param-input" data-flag="${p.flag}" ${p.value ? 'checked' : ''} onchange="updateCmdFromStudioAstParams('${scriptPath}')">`
-          : `<input type="text" class="form-input studio-ast-param-input" style="width:140px; padding:3px 8px; font-size:12px;" data-flag="${p.flag}" value="${escapeHtml(String(p.value ?? ''))}" placeholder="${p.code_default ?? ''}" oninput="updateCmdFromStudioAstParams('${scriptPath}')">`;
+          ? `<input type="checkbox" class="studio-ast-param-input" data-flag="${escapeHtml(String(p.flag || ''))}" ${p.value ? 'checked' : ''}>`
+          : `<input type="text" class="form-input studio-ast-param-input" style="width:140px; padding:3px 8px; font-size:12px;" data-flag="${escapeHtml(String(p.flag || ''))}" value="${escapeHtml(String(p.value ?? ''))}" placeholder="${escapeHtml(String(p.code_default ?? ''))}">`;
 
         card.innerHTML = `
           <div>
@@ -10099,6 +10405,10 @@
           </div>
           <div>${inputHtml}</div>
         `;
+        const studioInp = card.querySelector('.studio-ast-param-input');
+        if (studioInp) {
+          studioInp.addEventListener(p.type === 'bool' ? 'change' : 'input', () => updateCmdFromStudioAstParams(scriptPath));
+        }
         list.appendChild(card);
       });
     }

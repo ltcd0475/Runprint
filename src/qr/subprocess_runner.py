@@ -1,10 +1,11 @@
 """
-Subprocess Runner with Binary Live Tee Logging, Smart CR Collapse & Signal Handling
-===================================================================================
+Subprocess Runner with Binary Live Tee Logging, Smart CR Collapse, Stream Hooks & Watchdog Support
+==================================================================================================
 Spawns child processes with unbuffered UTF-8 output by default, passes raw bytes
 (including `\r` and ANSI codes) directly to the terminal so `tqdm` renders smoothly
-in-place, and collapses rapid `\r` progress redraws in log files (throttled every 2s
-and on `\n`) so logs stay compact while keeping Web UI SSE progress live.
+in-place, collapses rapid `\r` progress redraws in log files (throttled every 2s
+and on `\n`), invokes optional live line/activity callbacks, and cleanly handles
+Ctrl+C and Hang Watchdog process-tree termination without deadlocks.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, IO, List, Optional
 
 _CR_FLUSH_INTERVAL_SECONDS = 2.0
+_MAX_BUFFERED_LINE_CHARS = 1024 * 1024  # 1 MB cap prevents OOM on binary dumps without newlines
 
 
 def _write_log_line(
@@ -27,15 +29,16 @@ def _write_log_line(
     line: str,
     write_lock: threading.Lock,
     stop_event: threading.Event,
-) -> None:
+) -> bool:
     with write_lock:
         if stop_event.is_set() or file_handle.closed:
-            return
+            return False
         try:
             file_handle.write(line)
             file_handle.flush()
+            return True
         except (ValueError, OSError):
-            pass
+            return False
 
 
 def _write_terminal(
@@ -79,6 +82,9 @@ def _stream_pipe_binary(
     write_lock: threading.Lock,
     stop_event: threading.Event,
     cr_flush_interval: float = _CR_FLUSH_INTERVAL_SECONDS,
+    stream_name: str = "",
+    on_line: Optional[Callable[[str, str], None]] = None,
+    on_activity: Optional[Callable[[], None]] = None,
 ) -> None:
     """
     Read raw binary chunks from a subprocess pipe:
@@ -86,6 +92,8 @@ def _stream_pipe_binary(
       - Collapse bare `\r` progress updates when writing to `file_handle`,
         flushing at most once every `cr_flush_interval` seconds and on every `\n`.
       - Safely handles `\r\n` split across 4KB read chunk boundaries.
+      - Emits `on_line(stream_name, line_without_newline)` in 1:1 lockstep with committed
+        log lines (outside `write_lock`), and `on_activity()` on every chunk.
     """
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     current_line = ""
@@ -95,6 +103,24 @@ def _stream_pipe_binary(
 
     def _should_flush_cr(now: float) -> bool:
         return last_cr_flush is None or (now - last_cr_flush) >= cr_flush_interval
+
+    def _commit_line(line_text: str) -> None:
+        written = _write_log_line(file_handle, line_text + "\n", write_lock, stop_event)
+        if written and on_line is not None:
+            try:
+                on_line(stream_name, line_text)
+            except Exception:
+                pass
+
+    def _append_segment(seg: str) -> None:
+        nonlocal current_line
+        if not seg:
+            return
+        current_line += seg
+        while len(current_line) >= _MAX_BUFFERED_LINE_CHARS:
+            chunk_line = current_line[:_MAX_BUFFERED_LINE_CHARS]
+            current_line = current_line[_MAX_BUFFERED_LINE_CHARS:]
+            _commit_line(chunk_line)
 
     def _process_text(text: str) -> None:
         nonlocal current_line, pending_cr, last_cr_flush
@@ -108,7 +134,7 @@ def _stream_pipe_binary(
                 pending_cr = False
                 if ch == "\n":
                     # Completed \r\n across chunk boundary -> commit current_line
-                    _write_log_line(file_handle, current_line + "\n", write_lock, stop_event)
+                    _commit_line(current_line)
                     current_line = ""
                     idx += 1
                     continue
@@ -116,44 +142,39 @@ def _stream_pipe_binary(
                     # Bare \r followed by new text -> progress overwrite
                     now = time.monotonic()
                     if current_line and _should_flush_cr(now):
-                        _write_log_line(file_handle, current_line + "\n", write_lock, stop_event)
+                        _commit_line(current_line)
                         last_cr_flush = now
                     current_line = ""
                     # Re-process ch on next iteration without advancing idx
                     continue
 
-            # Find next \r or \n
             next_r = text.find("\r", idx)
             next_n = text.find("\n", idx)
 
             if next_r == -1 and next_n == -1:
-                current_line += text[idx:]
+                _append_segment(text[idx:])
                 break
 
             if next_n != -1 and (next_r == -1 or next_n < next_r):
-                current_line += text[idx:next_n]
-                _write_log_line(file_handle, current_line + "\n", write_lock, stop_event)
+                _append_segment(text[idx:next_n])
+                _commit_line(current_line)
                 current_line = ""
                 idx = next_n + 1
             else:
-                # Hit \r first
-                current_line += text[idx:next_r]
+                _append_segment(text[idx:next_r])
                 if next_r + 1 < length:
                     if text[next_r + 1] == "\n":
-                        # Standard CRLF
-                        _write_log_line(file_handle, current_line + "\n", write_lock, stop_event)
+                        _commit_line(current_line)
                         current_line = ""
                         idx = next_r + 2
                     else:
-                        # Bare \r -> throttle snapshot & reset current_line for overwrite
                         now = time.monotonic()
                         if current_line and _should_flush_cr(now):
-                            _write_log_line(file_handle, current_line + "\n", write_lock, stop_event)
+                            _commit_line(current_line)
                             last_cr_flush = now
                         current_line = ""
                         idx = next_r + 1
                 else:
-                    # Trailing \r at chunk boundary -> defer until next chunk or EOF
                     pending_cr = True
                     idx = length
 
@@ -165,6 +186,11 @@ def _stream_pipe_binary(
                 break
             if not raw:
                 break
+            if on_activity is not None:
+                try:
+                    on_activity()
+                except Exception:
+                    pass
             decoded = decoder.decode(raw, final=False)
             _write_terminal(terminal_stream, raw, decoded, stop_event=stop_event)
             _process_text(decoded)
@@ -175,7 +201,7 @@ def _stream_pipe_binary(
             _write_terminal(terminal_stream, b"", tail, stop_event=stop_event)
             _process_text(tail)
         if current_line:
-            _write_log_line(file_handle, current_line + "\n", write_lock, stop_event)
+            _commit_line(current_line)
     finally:
         try:
             pipe.close()
@@ -195,12 +221,20 @@ def is_pid_alive(pid: Optional[int]) -> bool:
             import ctypes
 
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            kernel32.GetExitCodeProcess.restype = ctypes.c_int
+
             # SYNCHRONIZE (0x00100000) | PROCESS_QUERY_LIMITED_INFORMATION (0x1000)
             handle = kernel32.OpenProcess(0x00101000, False, int(pid))
             if handle:
                 try:
-                    # WAIT_TIMEOUT = 0x00000102 means process has not signaled (still running);
-                    # avoids STILL_ACTIVE (259) collision when a process genuinely exits with code 259.
+                    # WAIT_TIMEOUT = 0x00000102 means process has not signaled (still running)
                     wait_res = kernel32.WaitForSingleObject(handle, 0)
                     return wait_res == 0x00000102
                 finally:
@@ -208,12 +242,11 @@ def is_pid_alive(pid: Optional[int]) -> bool:
             err = ctypes.get_last_error()
             if err == 5:  # ERROR_ACCESS_DENIED -> process exists (different privilege level)
                 return True
-            # Fallback to query-only handle
             handle_q = kernel32.OpenProcess(0x1000, False, int(pid))
             if not handle_q:
                 return ctypes.get_last_error() == 5
             try:
-                exit_code = ctypes.c_ulong()
+                exit_code = ctypes.c_uint32()
                 if kernel32.GetExitCodeProcess(handle_q, ctypes.byref(exit_code)):
                     return exit_code.value == 259
                 return False
@@ -227,11 +260,9 @@ def is_pid_alive(pid: Optional[int]) -> bool:
         except ProcessLookupError:
             return False
         except PermissionError:
-            # EPERM means process exists under another UID
             return True
         except OSError:
             return False
-        # On Linux, treat zombie ('Z') processes as dead
         if sys.platform.startswith("linux"):
             try:
                 stat_txt = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8", errors="ignore")
@@ -249,11 +280,13 @@ def _terminate_process_tree(proc: subprocess.Popen, force: bool = False) -> None
     """Terminate a subprocess and its children cleanly across Windows and POSIX."""
     if sys.platform == "win32":
         try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             res = subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
+                creationflags=creationflags,
             )
             if res.returncode == 0:
                 return
@@ -274,6 +307,28 @@ def _terminate_process_tree(proc: subprocess.Popen, force: bool = False) -> None
                 pass
 
 
+def _kill_and_reap_tree(proc: subprocess.Popen) -> int:
+    """Escalate process-tree termination cleanly and return final exit code."""
+    if proc.poll() is not None:
+        return proc.returncode if proc.returncode is not None else -1
+    if sys.platform == "win32":
+        _terminate_process_tree(proc, force=True)
+        try:
+            return proc.wait(timeout=3)
+        except Exception:
+            return -1
+    else:
+        _terminate_process_tree(proc, force=False)
+        try:
+            return proc.wait(timeout=3)
+        except Exception:
+            _terminate_process_tree(proc, force=True)
+            try:
+                return proc.wait(timeout=2)
+            except Exception:
+                return -1
+
+
 class ExecutionResult:
     """Outcome of a wrapped subprocess execution."""
 
@@ -283,11 +338,13 @@ class ExecutionResult:
         duration_seconds: float,
         interrupted: bool = False,
         pid: Optional[int] = None,
+        hung_killed: bool = False,
     ):
         self.exit_code = exit_code
         self.duration_seconds = duration_seconds
         self.interrupted = interrupted
         self.pid = pid
+        self.hung_killed = hung_killed
 
 
 def run_command_with_tee(
@@ -297,11 +354,20 @@ def run_command_with_tee(
     stderr_log_path: Path,
     env_overrides: Optional[dict] = None,
     on_start: Optional[Callable[[int], None]] = None,
+    on_exit: Optional[Callable[[], None]] = None,
+    on_line: Optional[Callable[[str, str], None]] = None,
+    on_activity: Optional[Callable[[], None]] = None,
+    hang_kill_event: Optional[threading.Event] = None,
     cr_flush_interval: float = _CR_FLUSH_INTERVAL_SECONDS,
 ) -> ExecutionResult:
     """
     Execute `command` in `cwd`, teeing raw bytes live to terminal and smart-collapsed
     lines to log files. Defaults to PYTHONUNBUFFERED=1 and PYTHONIOENCODING=utf-8.
+
+    - `on_line(stream_name, line)` receives committed lines (`stdout.log` / `stderr.log`).
+    - `on_activity()` fires on every stdout/stderr chunk for Hang Watchdog liveness.
+    - `on_exit()` fires immediately after child exit BEFORE stream-drain joins.
+    - `hang_kill_event` switches wait to 0.25s polling and terminates the tree cleanly.
     """
     stdout_log_path.parent.mkdir(parents=True, exist_ok=True)
     stderr_log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -314,10 +380,13 @@ def run_command_with_tee(
 
     start_time = time.perf_counter()
     interrupted = False
+    hung_killed = False
     sigint_count = 0
 
     out_lock = threading.Lock()
     err_lock = threading.Lock()
+    proc_lock = threading.Lock()
+    exited = False
     stop_event = threading.Event()
     pid_file = stdout_log_path.parent / "run.pid"
 
@@ -339,6 +408,16 @@ def run_command_with_tee(
     t_err: Optional[threading.Thread] = None
     in_main_thread = threading.current_thread() is threading.main_thread()
     old_sigint = None
+    on_exit_called = False
+
+    def _fire_on_exit() -> None:
+        nonlocal on_exit_called
+        if not on_exit_called and on_exit is not None:
+            on_exit_called = True
+            try:
+                on_exit()
+            except Exception:
+                pass
 
     try:
         out_f = open(stdout_log_path, "w", encoding="utf-8", errors="replace")
@@ -360,12 +439,32 @@ def run_command_with_tee(
         assert proc.stdout is not None and proc.stderr is not None
         t_out = threading.Thread(
             target=_stream_pipe_binary,
-            args=(proc.stdout, out_f, sys.stdout, out_lock, stop_event, cr_flush_interval),
+            args=(
+                proc.stdout,
+                out_f,
+                sys.stdout,
+                out_lock,
+                stop_event,
+                cr_flush_interval,
+                stdout_log_path.name,
+                on_line,
+                on_activity,
+            ),
             daemon=True,
         )
         t_err = threading.Thread(
             target=_stream_pipe_binary,
-            args=(proc.stderr, err_f, sys.stderr, err_lock, stop_event, cr_flush_interval),
+            args=(
+                proc.stderr,
+                err_f,
+                sys.stderr,
+                err_lock,
+                stop_event,
+                cr_flush_interval,
+                stderr_log_path.name,
+                on_line,
+                on_activity,
+            ),
             daemon=True,
         )
         t_out.start()
@@ -380,7 +479,6 @@ def run_command_with_tee(
                     return
                 if sigint_count == 1:
                     if sys.platform != "win32":
-                        # POSIX: forward 1st Ctrl+C to child process group so PyTorch can cleanup
                         try:
                             os.killpg(proc.pid, signal.SIGINT)
                         except Exception:
@@ -388,38 +486,48 @@ def run_command_with_tee(
                                 proc.send_signal(signal.SIGINT)
                             except Exception:
                                 pass
-                    # On Windows, console already delivers SIGINT to the child process
                 else:
-                    # 2nd Ctrl+C: raise KeyboardInterrupt so tree termination (taskkill / SIGTERM->SIGKILL)
-                    # runs cleanly outside the signal handler context.
                     raise KeyboardInterrupt
 
             old_sigint = signal.signal(signal.SIGINT, sigint_handler)
 
         try:
-            return_code = proc.wait()
+            if hang_kill_event is None:
+                return_code = proc.wait()
+            else:
+                while True:
+                    try:
+                        return_code = proc.wait(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if hang_kill_event.is_set():
+                            with proc_lock:
+                                if not exited and not interrupted and proc.poll() is None:
+                                    hung_killed = True
+                                    return_code = _kill_and_reap_tree(proc)
+                                    exited = True
+                                    break
+                                elif proc.poll() is not None:
+                                    return_code = proc.returncode if proc.returncode is not None else -1
+                                    exited = True
+                                    break
         except KeyboardInterrupt:
             interrupted = True
-            if proc is not None and proc.poll() is None:
-                if sys.platform == "win32":
-                    _terminate_process_tree(proc, force=True)
-                    try:
-                        return_code = proc.wait(timeout=3)
-                    except Exception:
-                        return_code = -1
+            with proc_lock:
+                exited = True
+                if proc is not None and proc.poll() is None:
+                    return_code = _kill_and_reap_tree(proc)
                 else:
-                    _terminate_process_tree(proc, force=False)
-                    try:
-                        return_code = proc.wait(timeout=5)
-                    except Exception:
-                        _terminate_process_tree(proc, force=True)
-                        try:
-                            return_code = proc.wait(timeout=2)
-                        except Exception:
-                            return_code = -1
-            else:
-                return_code = proc.returncode if (proc is not None and proc.returncode is not None) else -1
+                    return_code = proc.returncode if (proc is not None and proc.returncode is not None) else -1
+        else:
+            with proc_lock:
+                exited = True
     finally:
+        # Ensure live child process is reaped even if interrupted before entering the wait loop
+        if proc is not None and proc.poll() is None:
+            _kill_and_reap_tree(proc)
+        # Stop telemetry immediately after child exit BEFORE waiting on pipe drain joins
+        _fire_on_exit()
         if in_main_thread and old_sigint is not None:
             try:
                 signal.signal(signal.SIGINT, old_sigint)
@@ -431,12 +539,17 @@ def run_command_with_tee(
             t_err.join(timeout=5)
         stop_event.set()
         if proc is not None:
-            for p_stream in (proc.stdout, proc.stderr):
-                if p_stream is not None:
-                    try:
-                        p_stream.close()
-                    except Exception:
-                        pass
+            # Only close pipe FDs if the corresponding reader thread has exited (avoids FD-reuse race)
+            if proc.stdout is not None and (t_out is None or not t_out.is_alive()):
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+            if proc.stderr is not None and (t_err is None or not t_err.is_alive()):
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
         if out_f is not None:
             with out_lock:
                 try:
@@ -461,4 +574,5 @@ def run_command_with_tee(
         duration_seconds=duration,
         interrupted=interrupted,
         pid=proc.pid if proc is not None else None,
+        hung_killed=hung_killed,
     )

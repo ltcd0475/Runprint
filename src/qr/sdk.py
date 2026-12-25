@@ -71,6 +71,10 @@ _ACTIVE_RUN_ID: Optional[str] = None
 _ACTIVE_RUN_STORAGE: Optional[Any] = None
 _ACTIVE_RUN_DIR: Optional[Path] = None
 _ACTIVE_MANIFEST: Optional[Any] = None
+_ACTIVE_TELEMETRY: Optional[Any] = None
+_ACTIVE_INSPECTOR: Optional[Any] = None
+_MANAGED_BY_CLI: bool = False
+_ATEXIT_REGISTERED: bool = False
 _IS_FINALIZED: bool = False
 _LAST_FSYNC_TIME: float = 0.0
 
@@ -86,6 +90,8 @@ class _RunState:
         manifest: Any,
         start_perf: float,
         start_iso: str,
+        telemetry_monitor: Optional[Any] = None,
+        live_inspector: Optional[Any] = None,
     ):
         self.run_id = run_id
         self.run_dir = run_dir
@@ -93,6 +99,8 @@ class _RunState:
         self.manifest = manifest
         self.start_perf = start_perf
         self.start_iso = start_iso
+        self.telemetry_monitor = telemetry_monitor
+        self.live_inspector = live_inspector
         self.is_finalized = False
 
 
@@ -104,11 +112,32 @@ _ORIGINAL_STDERR = sys.stderr
 
 
 class _TeeStream:
-    """Tee a stream to both its original destination and a log file."""
+    """Tee a stream to both its original destination and a log file, optionally feeding a live line callback."""
 
-    def __init__(self, original: Any, file_path: Path):
+    def __init__(
+        self,
+        original: Any,
+        file_path: Path,
+        stream_name: Optional[str] = None,
+        on_line: Optional[Any] = None,
+    ):
         self._original = original
         self._file = open(file_path, "a", encoding="utf-8", errors="replace")
+        self._stream_name = stream_name
+        self._on_line = on_line
+        self._line_buf = ""
+
+    def _emit_lines(self, data: str) -> None:
+        if not self._on_line or not self._stream_name or not data:
+            return
+        try:
+            text = self._line_buf + str(data)
+            parts = text.split("\n")
+            self._line_buf = parts[-1][-65536:]
+            for line in parts[:-1]:
+                self._on_line(self._stream_name, line.rstrip("\r"))
+        except Exception:
+            pass
 
     def write(self, data: str):
         try:
@@ -120,6 +149,7 @@ class _TeeStream:
             self._file.flush()
         except Exception:
             pass
+        self._emit_lines(data)
 
     def flush(self):
         try:
@@ -135,6 +165,12 @@ class _TeeStream:
         return getattr(self._original, "isatty", lambda: False)()
 
     def close(self):
+        if self._on_line and self._stream_name and self._line_buf:
+            try:
+                self._on_line(self._stream_name, self._line_buf.rstrip("\r"))
+            except Exception:
+                pass
+            self._line_buf = ""
         try:
             self._file.close()
         except Exception:
@@ -150,13 +186,13 @@ class _StreamStack:
     def __init__(self):
         self._stack: List[tuple] = []
 
-    def push(self, stdout_path: Path, stderr_path: Path) -> bool:
+    def push(self, stdout_path: Path, stderr_path: Path, on_line: Optional[Any] = None) -> bool:
         stdout_tee: Optional[_TeeStream] = None
         stderr_tee: Optional[_TeeStream] = None
         try:
             orig_stdout, orig_stderr = sys.stdout, sys.stderr
-            stdout_tee = _TeeStream(orig_stdout, stdout_path)
-            stderr_tee = _TeeStream(orig_stderr, stderr_path)
+            stdout_tee = _TeeStream(orig_stdout, stdout_path, stream_name="stdout.log", on_line=on_line)
+            stderr_tee = _TeeStream(orig_stderr, stderr_path, stream_name="stderr.log", on_line=on_line)
             self._stack.append((orig_stdout, orig_stderr, stdout_tee, stderr_tee))
             sys.stdout = stdout_tee
             sys.stderr = stderr_tee
@@ -1004,34 +1040,61 @@ note = log_note
 note_log = log_note
 
 
-def _to_serializable(val: Any) -> Any:
+def _to_serializable(val: Any, _seen: Optional[set] = None, _depth: int = 0) -> Any:
     """Recursively convert NumPy/PyTorch tensors, scalars, Paths, or custom types to JSON-safe Python primitives."""
+    if _depth > 32:
+        return str(val)
     if val is None or isinstance(val, (bool, int, float, str)):
         return val
     if isinstance(val, Path):
         return str(val)
+    if _seen is None:
+        _seen = set()
+    obj_id = id(val)
+    if obj_id in _seen:
+        return "<circular>"
     if hasattr(val, "item") and callable(getattr(val, "item")):
         try:
-            return _to_serializable(val.item())
+            return _to_serializable(val.item(), _seen, _depth + 1)
         except Exception:
             pass
     if hasattr(val, "tolist") and callable(getattr(val, "tolist")):
         try:
-            return _to_serializable(val.tolist())
+            _seen.add(obj_id)
+            try:
+                return _to_serializable(val.tolist(), _seen, _depth + 1)
+            finally:
+                _seen.discard(obj_id)
         except Exception:
             pass
     if hasattr(val, "to_dict") and callable(getattr(val, "to_dict")):
         try:
-            return _to_serializable(val.to_dict(orient="records"))
+            _seen.add(obj_id)
+            try:
+                return _to_serializable(val.to_dict(orient="records"), _seen, _depth + 1)
+            finally:
+                _seen.discard(obj_id)
         except Exception:
             try:
-                return _to_serializable(val.to_dict())
+                _seen.add(obj_id)
+                try:
+                    return _to_serializable(val.to_dict(), _seen, _depth + 1)
+                finally:
+                    _seen.discard(obj_id)
             except Exception:
                 pass
     if isinstance(val, (list, tuple, set, frozenset)):
-        return [_to_serializable(x) for x in val]
+        _seen.add(obj_id)
+        try:
+            return [_to_serializable(x, _seen, _depth + 1) for x in val]
+        finally:
+            _seen.discard(obj_id)
     if isinstance(val, dict):
-        return {str(k): _to_serializable(v) for k, v in val.items()}
+        _seen.add(obj_id)
+        try:
+            return {str(k): _to_serializable(v, _seen, _depth + 1) for k, v in val.items()}
+        finally:
+            _seen.discard(obj_id)
     if hasattr(val, "__float__"):
         try:
             return float(val)
@@ -1617,13 +1680,49 @@ def _flush_buffers_to_dir(target_dir: Path) -> None:
             _BUFFERED_TABLES.clear()
 
 
-def _finalize_state(state: _RunState, status: str = "completed", exit_code: int = 0) -> None:
-    """Finalize a specific run state, persist its manifest and update index."""
+def _classify_exit_exc(
+    exc_type: Optional[type],
+    exc_val: Optional[BaseException],
+    exc_tb: Optional[Any],
+) -> tuple:
+    """Map context-manager / excepthook exception info into `(status, exit_code, exc_info)`."""
+    if exc_type is None:
+        return "completed", 0, None
+    if issubclass(exc_type, KeyboardInterrupt):
+        return "interrupted", 130, None
+    if issubclass(exc_type, SystemExit):
+        code = getattr(exc_val, "code", 0)
+        if code is None or code == 0:
+            return "completed", 0, None
+        if isinstance(code, int):
+            return "failed", code, None
+        return "failed", 1, (exc_type, exc_val, exc_tb)
+    return "failed", 1, (exc_type, exc_val, exc_tb)
+
+
+def _finalize_state(
+    state: _RunState,
+    status: str = "completed",
+    exit_code: int = 0,
+    exc_info: Optional[tuple] = None,
+) -> None:
+    """Finalize a specific run state, run integrity analysis, persist manifest and update index."""
     if state.is_finalized:
         return
 
     _flush_buffers_to_dir(state.run_dir)
     _close_metric_handle(state.run_dir)
+
+    # Stop opt-in telemetry monitor if attached to this state
+    tel_summary = None
+    tel_diags: List[Any] = []
+    wrote_tel = False
+    if state.telemetry_monitor is not None:
+        try:
+            tel_summary, tel_diags, wrote_tel = state.telemetry_monitor.stop()
+        except Exception:
+            tel_summary, tel_diags, wrote_tel = None, [], False
+        state.telemetry_monitor = None
 
     now_iso = datetime.now(timezone.utc).isoformat()
     duration = max(0.01, round(time.perf_counter() - state.start_perf, 2))
@@ -1632,6 +1731,8 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
     state.manifest.duration_seconds = duration
     state.manifest.exit_code = exit_code
     state.manifest.status = status
+    state.manifest.telemetry_summary = tel_summary
+    state.manifest.telemetry_file = "telemetry.jsonl" if wrote_tel else None
 
     # Re-collect datasets if registered
     datasets_file = state.run_dir / "inputs_datasets.json"
@@ -1642,6 +1743,54 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
             state.manifest.inputs.datasets = [DatasetInput(**item) for item in ds_data]
         except Exception:
             pass
+
+    # Run Execution Integrity v2 (Layer 2 log/metrics/artifacts/exception/zero-work analysis)
+    try:
+        from qr.error_detector import analyze_run_integrity, load_ignore_patterns
+
+        sister_has_metrics = False
+        if exit_code == 0 and status == "completed" and state.manifest.entrypoint:
+            try:
+                from qr.storage.index import RunIndex
+                sister_has_metrics = RunIndex(state.storage.qr_dir / "index.sqlite").has_prior_sister_with_metrics(
+                    state.storage.qr_dir,
+                    state.manifest.entrypoint,
+                    state.run_id,
+                )
+            except Exception:
+                sister_has_metrics = False
+
+        ignore_pats = load_ignore_patterns(state.storage.qr_dir)
+        live_diags = None
+        if state.live_inspector is not None:
+            try:
+                live_diags = state.live_inspector.finalize(exit_code=exit_code)
+            except Exception:
+                live_diags = None
+        diags = analyze_run_integrity(
+            exit_code=exit_code,
+            stderr_path=state.storage.stderr_path,
+            stdout_path=state.storage.stdout_path,
+            metrics_path=state.storage.metrics_path,
+            artifacts_path=state.storage.artifacts_path,
+            manifest_cwd=Path(state.manifest.cwd) if state.manifest.cwd else None,
+            live_diagnostics=live_diags,
+            telemetry_diagnostics=tel_diags,
+            exc_info=exc_info,
+            ignore_patterns=ignore_pats,
+            interrupted=(status == "interrupted"),
+            sister_has_metrics=sister_has_metrics,
+        )
+        state.manifest.diagnostics = diags
+        fatal_diags = [d for d in diags if d.severity == "fatal"]
+        if state.manifest.status == "completed" and fatal_diags:
+            state.manifest.status = "failed"
+        if state.manifest.status == "failed" and diags:
+            state.manifest.error_reason = (fatal_diags[0] if fatal_diags else diags[0]).summary
+        else:
+            state.manifest.error_reason = None
+    except Exception:
+        pass
 
     # Calculate Restorability Score
     report = None
@@ -1671,16 +1820,17 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
     except Exception:
         pass
 
-    # Print completion summary banner
+    # Print completion summary banner using final state.manifest.status (not stale parameter)
+    final_status = state.manifest.status
     try:
         from rich.console import Console
         console = Console()
-        status_color = "green" if status == "completed" else "red"
+        status_color = "green" if final_status == "completed" else "red"
         score_msg = ""
         if report:
             score_msg = f", restorability={report.score}/100 [{report.status_color}]({report.status})[/{report.status_color}]"
         console.print(
-            f"\n[bold {status_color}]Run {status}: exit={exit_code}[/bold {status_color}], "
+            f"\n[bold {status_color}]Run {final_status}: exit={exit_code}[/bold {status_color}], "
             f"duration={_format_duration(duration)}, "
             f"ended={_format_timestamp(now_iso)}{score_msg} "
             f"[dim]({state.run_id})[/dim]"
@@ -1691,11 +1841,35 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
     state.is_finalized = True
 
 
-def _finalize_run(status: str = "completed", exit_code: int = 0) -> None:
+def _finalize_run(
+    status: str = "completed",
+    exit_code: int = 0,
+    exc_info: Optional[tuple] = None,
+) -> None:
     """Finalize the active in-process run and persist manifest & sqlite index."""
-    global _IS_FINALIZED, _HAS_PREVIOUSLY_FINALIZED, _ACTIVE_MANIFEST, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR, _ACTIVE_RUN_ID, _BUFFERED_PARAMS
+    global _IS_FINALIZED, _HAS_PREVIOUSLY_FINALIZED, _ACTIVE_MANIFEST, _ACTIVE_RUN_STORAGE
+    global _ACTIVE_RUN_DIR, _ACTIVE_RUN_ID, _ACTIVE_TELEMETRY, _ACTIVE_INSPECTOR, _MANAGED_BY_CLI, _BUFFERED_PARAMS
+    if _MANAGED_BY_CLI:
+        # Outer `qr run` CLI wrapper owns log capture, telemetry, and manifest finalization
+        if _ACTIVE_RUN_DIR:
+            _flush_buffers_to_dir(_ACTIVE_RUN_DIR)
+            _close_metric_handle(_ACTIVE_RUN_DIR)
+        return
     if not _ACTIVE_MANIFEST or not _ACTIVE_RUN_STORAGE or not _ACTIVE_RUN_DIR:
         return
+
+    # If called from excepthook, write traceback to tee stderr BEFORE restoring/closing streams
+    if exc_info is not None and _TEE_STDERR is not None:
+        try:
+            import traceback
+            tb_txt = "".join(traceback.format_exception(*exc_info))
+            _TEE_STDERR._file.write(tb_txt)
+            _TEE_STDERR._file.flush()
+        except Exception:
+            pass
+
+    # Restore & close tee streams BEFORE scanning stderr.log/stdout.log so buffers are flushed on disk
+    _restore_streams()
 
     state = _RunState(
         run_id=_ACTIVE_RUN_ID,
@@ -1704,9 +1878,12 @@ def _finalize_run(status: str = "completed", exit_code: int = 0) -> None:
         manifest=_ACTIVE_MANIFEST,
         start_perf=_PROCESS_START_PERF,
         start_iso=_PROCESS_START_ISO,
+        telemetry_monitor=_ACTIVE_TELEMETRY,
+        live_inspector=_ACTIVE_INSPECTOR,
     )
-    _finalize_state(state, status=status, exit_code=exit_code)
-    _restore_streams()
+    _ACTIVE_TELEMETRY = None
+    _ACTIVE_INSPECTOR = None
+    _finalize_state(state, status=status, exit_code=exit_code, exc_info=exc_info)
     _IS_FINALIZED = True
     _HAS_PREVIOUSLY_FINALIZED = True
     _ACTIVE_RUN_ID = None
@@ -1720,14 +1897,15 @@ def _finalize_run(status: str = "completed", exit_code: int = 0) -> None:
 
 def _atexit_handler():
     """Safety callback to ensure in-process run is cleanly finalized upon exit."""
-    if not _IS_FINALIZED and _ACTIVE_MANIFEST and _ACTIVE_RUN_STORAGE:
+    if not _IS_FINALIZED and not _MANAGED_BY_CLI and _ACTIVE_MANIFEST and _ACTIVE_RUN_STORAGE:
         _finalize_run(status="completed", exit_code=0)
 
 
 def _qr_excepthook(exc_type, exc_value, exc_traceback):
-    """Safety callback to mark run as failed if an unhandled exception occurred."""
-    if not _IS_FINALIZED and _ACTIVE_MANIFEST and _ACTIVE_RUN_STORAGE:
-        _finalize_run(status="failed", exit_code=1)
+    """Safety callback to mark run as failed/interrupted if an unhandled exception occurred."""
+    if not _IS_FINALIZED and not _MANAGED_BY_CLI and _ACTIVE_MANIFEST and _ACTIVE_RUN_STORAGE:
+        st, rc, info = _classify_exit_exc(exc_type, exc_value, exc_traceback)
+        _finalize_run(status=st, exit_code=rc, exc_info=info)
     if _ORIGINAL_EXCEPHOOK:
         _ORIGINAL_EXCEPHOOK(exc_type, exc_value, exc_traceback)
 
@@ -1744,6 +1922,7 @@ def activate(
     params: Optional[Dict[str, Any]] = None,
     parameters: Optional[Dict[str, Any]] = None,
     force_new: bool = False,
+    telemetry: bool = False,
 ) -> Any:
     """
     Activate QR experiment tracking directly from Python code.
@@ -1772,7 +1951,8 @@ def activate(
         The active run_id (also usable as a context manager).
     """
     global _ACTIVE_RUN_ID, _ACTIVE_RUN_DIR, _ACTIVE_RUN_STORAGE, _ACTIVE_MANIFEST, _IS_FINALIZED, _BUFFERED_PARAMS
-    global _PROCESS_START_PERF, _PROCESS_START_ISO, _HAS_PREVIOUSLY_FINALIZED
+    global _PROCESS_START_PERF, _PROCESS_START_ISO, _HAS_PREVIOUSLY_FINALIZED, _MANAGED_BY_CLI, _ACTIVE_TELEMETRY, _ACTIVE_INSPECTOR
+    global _ATEXIT_REGISTERED
 
     if run_dir and not cwd:
         cwd = run_dir
@@ -1788,9 +1968,16 @@ def activate(
         with _SDK_LOCK:
             _BUFFERED_PARAMS.update(params)
 
-    # 1. If running under `qr run` CLI wrapper
+    # 1. If running under `qr run` CLI wrapper (never misclassify our own active in-process run!)
     cli_run_dir = os.environ.get(ENV_RUN_DIR)
-    if cli_run_dir:
+    is_own_inprocess = False
+    if cli_run_dir and not _MANAGED_BY_CLI and _ACTIVE_RUN_DIR is not None and not _IS_FINALIZED:
+        try:
+            is_own_inprocess = Path(cli_run_dir).resolve() == _ACTIVE_RUN_DIR.resolve()
+        except OSError:
+            is_own_inprocess = False
+
+    if cli_run_dir and not is_own_inprocess:
         target = Path(cli_run_dir)
         if target.exists():
             _flush_buffers_to_dir(target)
@@ -1840,6 +2027,7 @@ def activate(
 
                     # Do not pollute module-level _ACTIVE_* globals when called inside `with qr.run(...)`
                     if not _RUN_STACK:
+                        _MANAGED_BY_CLI = True
                         _ACTIVE_RUN_ID = resolved_run_id
                         _ACTIVE_RUN_DIR = target
                         _ACTIVE_RUN_STORAGE = run_storage
@@ -1877,6 +2065,7 @@ def activate(
         _PROCESS_START_PERF = time.perf_counter()
         _PROCESS_START_ISO = datetime.now(timezone.utc).isoformat()
     _IS_FINALIZED = False
+    _MANAGED_BY_CLI = False
     from qr.manifest import DatasetInput, RunInputs, RunManifest, Timestamps
     from qr.project import find_project_root, get_qr_dir, init_project, is_project_initialized
     from qr.snapshot.git import capture_git_snapshot, compute_git_patch_hash
@@ -1924,8 +2113,19 @@ def activate(
     os.environ[ENV_RUN_ID] = run_id
     os.environ[ENV_RUN_DIR] = str(run_dir)
 
-    # Start teeing stdout & stderr into run directory
-    _setup_streams(storage.stdout_path, storage.stderr_path)
+    # Start teeing stdout & stderr into run directory with live cross-stream integrity inspector
+    live_inspector = None
+    try:
+        from qr.error_detector import StreamingLogInspector, load_ignore_patterns
+        live_inspector = StreamingLogInspector(ignore_patterns=load_ignore_patterns(qr_dir))
+    except Exception:
+        live_inspector = None
+    _ACTIVE_INSPECTOR = live_inspector
+    _setup_streams(
+        storage.stdout_path,
+        storage.stderr_path,
+        on_line=live_inspector.on_line if live_inspector is not None else None,
+    )
 
     if git_snap and git_snap.dirty:
         warning_text = Text("[!] Working tree contains uncommitted changes. Snapshotting diff:\n", style="bold yellow")
@@ -2036,8 +2236,10 @@ def activate(
     except Exception:
         pass
 
-    # Register safety hooks for process termination / exceptions
-    atexit.register(_atexit_handler)
+    # Register safety hooks once for process termination / exceptions
+    if not _ATEXIT_REGISTERED:
+        atexit.register(_atexit_handler)
+        _ATEXIT_REGISTERED = True
     sys.excepthook = _qr_excepthook
 
     # Determine finalization behavior:
@@ -2051,6 +2253,14 @@ def activate(
 
     if should_finalize:
         _finalize_run(status="completed", exit_code=0)
+    elif telemetry or os.environ.get("QR_SDK_TELEMETRY", "").strip().lower() in ("1", "true", "on", "yes"):
+        try:
+            from qr.telemetry import TelemetryMonitor
+            mon = TelemetryMonitor(storage.telemetry_path, metrics_path=storage.metrics_path)
+            mon.start(os.getpid())
+            _ACTIVE_TELEMETRY = mon
+        except Exception:
+            pass
 
     return _InitResult(run_id)
 
@@ -2143,10 +2353,8 @@ class _InitResult(str):
         return RunContext(run_id=str(self), run_dir=run_dir)
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
-        if exc_type is not None:
-            _finalize_run(status="failed", exit_code=1)
-        else:
-            _finalize_run(status="completed", exit_code=0)
+        st, rc, info = _classify_exit_exc(exc_type, exc_val, exc_tb)
+        _finalize_run(status=st, exit_code=rc, exc_info=info)
         return False
 
 
@@ -2160,6 +2368,7 @@ def init(
     command: Optional[List[str]] = None,
     params: Optional[Dict[str, Any]] = None,
     parameters: Optional[Dict[str, Any]] = None,
+    telemetry: bool = False,
 ) -> _InitResult:
     """
     Initialize a new QR experiment run at the start of training.
@@ -2170,7 +2379,7 @@ def init(
         ret_id = os.environ.get(ENV_RUN_ID) or _ACTIVE_RUN_ID or ""
         return _InitResult(ret_id)
 
-    if _ACTIVE_RUN_DIR and not _IS_FINALIZED:
+    if _ACTIVE_RUN_DIR and not _IS_FINALIZED and not _MANAGED_BY_CLI:
         _finalize_run(status="completed", exit_code=0)
     res = activate(
         tag=tag,
@@ -2181,6 +2390,7 @@ def init(
         finalize=False,
         params=params or parameters,
         force_new=True,
+        telemetry=telemetry,
     )
     return _InitResult(res or "")
 
@@ -2199,6 +2409,7 @@ class _RunContextManager:
         command: Optional[List[str]] = None,
         params: Optional[Dict[str, Any]] = None,
         parameters: Optional[Dict[str, Any]] = None,
+        telemetry: bool = False,
     ):
         self.tag = tag
         self.tags = tags
@@ -2206,6 +2417,7 @@ class _RunContextManager:
         self.cwd = cwd or run_dir
         self.command = command
         self.params = _to_serializable(dict(params or parameters or {}))
+        self.telemetry = bool(telemetry)
         self.state: Optional[_RunState] = None
         self._noop: bool = False
         self._stream_pushed: bool = False
@@ -2350,8 +2562,27 @@ class _RunContextManager:
         except Exception:
             pass
 
-        # Push stream tee after initialization succeeds
-        self._stream_pushed = _STREAM_STACK.push(storage.stdout_path, storage.stderr_path)
+        # Push stream tee after initialization succeeds with live cross-stream integrity inspector
+        live_inspector = None
+        try:
+            from qr.error_detector import StreamingLogInspector, load_ignore_patterns
+            live_inspector = StreamingLogInspector(ignore_patterns=load_ignore_patterns(qr_dir))
+        except Exception:
+            live_inspector = None
+        self._stream_pushed = _STREAM_STACK.push(
+            storage.stdout_path,
+            storage.stderr_path,
+            on_line=live_inspector.on_line if live_inspector is not None else None,
+        )
+
+        tel_mon = None
+        if self.telemetry or os.environ.get("QR_SDK_TELEMETRY", "").strip().lower() in ("1", "true", "on", "yes"):
+            try:
+                from qr.telemetry import TelemetryMonitor
+                tel_mon = TelemetryMonitor(storage.telemetry_path, metrics_path=storage.metrics_path)
+                tel_mon.start(curr_pid)
+            except Exception:
+                tel_mon = None
 
         state = _RunState(
             run_id=run_id,
@@ -2360,6 +2591,8 @@ class _RunContextManager:
             manifest=manifest,
             start_perf=start_perf,
             start_iso=start_iso,
+            telemetry_monitor=tel_mon,
+            live_inspector=live_inspector,
         )
         self.state = state
         _RUN_STACK.append(state)
@@ -2374,13 +2607,23 @@ class _RunContextManager:
             return False
 
         try:
+            # Flush & close stream tee BEFORE finalize scans stdout.log / stderr.log
+            if self._stream_pushed:
+                _STREAM_STACK.pop()
+                self._stream_pushed = False
+
             if self.state and not self.state.is_finalized:
-                status = "failed" if exc_type is not None else "completed"
-                exit_code = 1 if exc_type is not None else 0
-                _finalize_state(self.state, status=status, exit_code=exit_code)
+                st, rc, info = _classify_exit_exc(exc_type, exc_val, exc_tb)
+                _finalize_state(self.state, status=st, exit_code=rc, exc_info=info)
         finally:
             if self.state is not None:
                 _close_metric_handle(self.state.run_dir)
+                if self.state.telemetry_monitor is not None:
+                    try:
+                        self.state.telemetry_monitor.stop()
+                    except Exception:
+                        pass
+                    self.state.telemetry_monitor = None
             if self._stream_pushed:
                 _STREAM_STACK.pop()
                 self._stream_pushed = False
@@ -2417,6 +2660,7 @@ def run(
     command: Optional[List[str]] = None,
     params: Optional[Dict[str, Any]] = None,
     parameters: Optional[Dict[str, Any]] = None,
+    telemetry: bool = False,
 ) -> _RunContextManager:
     """
     Context manager to execute and track an experiment run.
@@ -2436,14 +2680,15 @@ def run(
         cwd=cwd or run_dir,
         command=command,
         params=params or parameters,
+        telemetry=telemetry,
     )
 
 
-def _setup_streams(stdout_path: Path, stderr_path: Path):
+def _setup_streams(stdout_path: Path, stderr_path: Path, on_line: Optional[Any] = None):
     global _TEE_STDOUT, _TEE_STDERR
     try:
-        _TEE_STDOUT = _TeeStream(sys.stdout, stdout_path)
-        _TEE_STDERR = _TeeStream(sys.stderr, stderr_path)
+        _TEE_STDOUT = _TeeStream(sys.stdout, stdout_path, stream_name="stdout.log", on_line=on_line)
+        _TEE_STDERR = _TeeStream(sys.stderr, stderr_path, stream_name="stderr.log", on_line=on_line)
         sys.stdout = _TEE_STDOUT
         sys.stderr = _TEE_STDERR
     except Exception:
@@ -2456,6 +2701,21 @@ def _reset_sdk_state():
     global _BUFFERED_CONFUSION_MATRIX, _BUFFERED_CLASSIFICATION_REPORT, _BUFFERED_TABLES
     global _ACTIVE_RUN_ID, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR, _ACTIVE_MANIFEST, _IS_FINALIZED
     global _HAS_PREVIOUSLY_FINALIZED, _RUN_STACK, _STREAM_STACK, _ARGPARSE_HOOK_ACTIVE
+    global _ACTIVE_TELEMETRY, _ACTIVE_INSPECTOR, _MANAGED_BY_CLI
+    _ACTIVE_INSPECTOR = None
+    if _ACTIVE_TELEMETRY is not None:
+        try:
+            _ACTIVE_TELEMETRY.stop()
+        except Exception:
+            pass
+        _ACTIVE_TELEMETRY = None
+    for st in _RUN_STACK:
+        if getattr(st, "telemetry_monitor", None) is not None:
+            try:
+                st.telemetry_monitor.stop()
+            except Exception:
+                pass
+            st.telemetry_monitor = None
     _close_metric_handle()
     while _STREAM_STACK and len(_STREAM_STACK._stack) > 0:
         _STREAM_STACK.pop()
@@ -2473,6 +2733,7 @@ def _reset_sdk_state():
     _ACTIVE_RUN_STORAGE = None
     _ACTIVE_RUN_DIR = None
     _ACTIVE_MANIFEST = None
+    _MANAGED_BY_CLI = False
     _IS_FINALIZED = False
     _HAS_PREVIOUSLY_FINALIZED = False
     _ARGPARSE_HOOK_ACTIVE = True

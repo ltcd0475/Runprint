@@ -69,17 +69,30 @@ def inspect_run(storage: RunStorage, manifest: RunManifest) -> Dict[str, Any]:
     stderr = _saved_file(storage, manifest.stderr_file)
     evidence = None
     if manifest.status == "failed":
-        for log in (stderr, stdout):
-            match = scan_file_for_fatal_errors(log) if log else None
-            if match:
-                evidence = {
-                    "category": match.category,
-                    "summary": match.summary,
-                    "path": str(log),
-                    "line_hint": match.line_number,
-                    "excerpt": match.matched_text[:500],
-                }
-                break
+        if manifest.diagnostics:
+            fatal_list = [d for d in manifest.diagnostics if d.severity == "fatal"]
+            anomaly_list = [d for d in manifest.diagnostics if d.severity == "anomaly"]
+            primary = fatal_list[0] if fatal_list else (anomaly_list[0] if anomaly_list else manifest.diagnostics[0])
+            resolved_src = _saved_file(storage, primary.source)
+            evidence = {
+                "category": primary.category,
+                "summary": primary.summary,
+                "path": str(resolved_src) if resolved_src is not None else primary.source,
+                "line_hint": primary.line_number,
+                "excerpt": (primary.matched_text or primary.summary)[:500],
+            }
+        else:
+            for log in (stderr, stdout):
+                match = scan_file_for_fatal_errors(log) if log else None
+                if match:
+                    evidence = {
+                        "category": match.category,
+                        "summary": match.summary,
+                        "path": str(log),
+                        "line_hint": match.line_number,
+                        "excerpt": match.matched_text[:500],
+                    }
+                    break
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": manifest.run_id,
@@ -94,6 +107,12 @@ def inspect_run(storage: RunStorage, manifest: RunManifest) -> Dict[str, Any]:
         "restorability_status": manifest.restorability_status,
         "error_reason": manifest.error_reason,
         "error_evidence": evidence,
+        "diagnostics": [d.model_dump(mode="json") for d in manifest.diagnostics],
+        "telemetry_summary": (
+            manifest.telemetry_summary.model_dump(mode="json")
+            if manifest.telemetry_summary is not None
+            else None
+        ),
         "logs": {
             "stdout": str(stdout) if stdout else None,
             "stderr": str(stderr) if stderr else None,

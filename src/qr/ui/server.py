@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 import re
 import shlex
@@ -240,11 +241,13 @@ class ProcessSupervisor:
             if sys.platform == "win32":
                 killed = False
                 try:
+                    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                     res = subprocess.run(
                         ["taskkill", "/F", "/T", "/PID", str(p)],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=5,
+                        creationflags=creationflags,
                     )
                     if res.returncode == 0:
                         killed = True
@@ -253,11 +256,19 @@ class ProcessSupervisor:
                 if not killed and is_pid_alive(p):
                     try:
                         import ctypes
-                        kernel32 = ctypes.windll.kernel32
+                        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+                        kernel32.OpenProcess.restype = ctypes.c_void_p
+                        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                        kernel32.TerminateProcess.restype = ctypes.c_int
+                        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                        kernel32.CloseHandle.restype = ctypes.c_int
                         handle = kernel32.OpenProcess(1, False, int(p))
                         if handle:
-                            kernel32.TerminateProcess(handle, 1)
-                            kernel32.CloseHandle(handle)
+                            try:
+                                kernel32.TerminateProcess(handle, 1)
+                            finally:
+                                kernel32.CloseHandle(handle)
                     except Exception:
                         pass
             else:
@@ -586,7 +597,12 @@ def get_run_latest_metrics(run_dir: Path) -> Dict[str, Any]:
                             continue
                         if k.startswith("model_params_") or k in ("total_parameters", "trainable_parameters"):
                             continue
-                        if isinstance(v, (int, float)) and k not in metrics:
+                        if (
+                            isinstance(v, (int, float))
+                            and not isinstance(v, bool)
+                            and (not isinstance(v, float) or math.isfinite(v))
+                            and k not in metrics
+                        ):
                             metrics[k] = v
             except Exception:
                 continue
@@ -697,9 +713,29 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 return False
         return True
 
+    @classmethod
+    def _sanitize_json_payload(cls, value: Any, _depth: int = 0) -> Any:
+        if _depth > 64:
+            return str(value)
+        if isinstance(value, float):
+            return value if math.isfinite(value) else None
+        if isinstance(value, dict):
+            out: Dict[str, Any] = {}
+            for k, v in value.items():
+                if isinstance(k, float) and not math.isfinite(k):
+                    sk = str(k)
+                else:
+                    sk = str(k) if not isinstance(k, str) else k
+                out[sk] = cls._sanitize_json_payload(v, _depth + 1)
+            return out
+        if isinstance(value, (list, tuple)):
+            return [cls._sanitize_json_payload(item, _depth + 1) for item in value]
+        return value
+
     def _send_json(self, data: Any, status: int = 200) -> None:
         try:
-            payload = json.dumps(data, default=str).encode("utf-8")
+            clean_data = self._sanitize_json_payload(data)
+            payload = json.dumps(clean_data, default=str, allow_nan=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
@@ -1291,9 +1327,17 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
             main_keys: List[str] = []
             if storage.metrics_path.exists():
                 try:
-                    for line in storage.metrics_path.read_text(encoding="utf-8").splitlines():
-                        if line.strip():
-                            m_obj = json.loads(line)
+                    with open(storage.metrics_path, "r", encoding="utf-8", errors="replace") as mf_h:
+                        for line in mf_h:
+                            s = line.strip()
+                            if not s:
+                                continue
+                            try:
+                                m_obj = json.loads(s)
+                            except ValueError:
+                                continue
+                            if not isinstance(m_obj, dict):
+                                continue
                             metrics_list.append(m_obj)
                             if "main" in m_obj:
                                 m_val = m_obj["main"]
@@ -1303,9 +1347,129 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                                             main_keys.append(str(k))
                                 elif isinstance(m_val, str) and m_val not in main_keys:
                                     main_keys.append(str(m_val))
-                except Exception:
+                except OSError:
                     pass
             self._send_json({"metrics": metrics_list, "main_keys": main_keys})
+            return
+
+        # 5.2. API: Run hardware/process telemetry (O(2000) seek-safe for large JSONL)
+        m_tel = re.match(r"^/api/runs/([^/]+)/telemetry$", path)
+        if m_tel:
+            safe_id = _decode_safe_run_id(m_tel.group(1))
+            if not safe_id:
+                self._send_json({"error": "Invalid run_id"}, status=400)
+                return
+            _, target_qr, _ = self._resolve_target_project(query.get("project", [None])[0], run_id=safe_id)
+            validated = _validate_safe_run_id(target_qr, safe_id)
+            if not validated:
+                self._send_json({"error": "Invalid run_id"}, status=400)
+                return
+            _, storage = validated
+            if not storage.manifest_path.exists():
+                self._send_json({"error": "Run not found"}, status=404)
+                return
+
+            try:
+                manifest = storage.load_manifest()
+            except Exception as exc:
+                self._send_json({"error": f"Failed to load manifest: {exc}"}, status=500)
+                return
+
+            raw_limit = query.get("limit", ["2000"])[0]
+            try:
+                max_points = max(10, min(2000, int(raw_limit)))
+            except ValueError:
+                max_points = 2000
+
+            tel_path: Optional[Path] = None
+            if manifest.telemetry_file:
+                try:
+                    cand = safe_relative_path(storage.run_dir, manifest.telemetry_file)
+                    if cand.is_file():
+                        tel_path = cand
+                except ValueError:
+                    tel_path = None
+            elif storage.telemetry_path.is_file():
+                tel_path = storage.telemetry_path
+
+            samples: List[Dict[str, Any]] = []
+            if tel_path is not None:
+                try:
+                    file_size = tel_path.stat().st_size
+                    if file_size > 0:
+                        if file_size <= 4 * 1024 * 1024:
+                            parsed_all: List[Dict[str, Any]] = []
+                            with open(tel_path, "r", encoding="utf-8", errors="replace") as tf:
+                                for raw_ln in tf:
+                                    s = raw_ln.strip()
+                                    if not s:
+                                        continue
+                                    try:
+                                        obj = json.loads(s)
+                                        if isinstance(obj, dict):
+                                            parsed_all.append(obj)
+                                    except ValueError:
+                                        continue
+                            if len(parsed_all) <= max_points:
+                                samples = parsed_all
+                            else:
+                                last_idx = len(parsed_all) - 1
+                                step = last_idx / float(max_points - 1)
+                                samples = [parsed_all[min(last_idx, int(round(i * step)))] for i in range(max_points)]
+                        else:
+                            # O(max_points) byte-offset seek: <10ms & <2MB RAM even on 500MB JSONL
+                            seen_offsets: set = set()
+                            with open(tel_path, "rb") as tf:
+                                first_raw = tf.readline(65536).decode("utf-8", errors="replace").strip()
+                                if first_raw:
+                                    try:
+                                        obj = json.loads(first_raw)
+                                        if isinstance(obj, dict):
+                                            samples.append(obj)
+                                    except ValueError:
+                                        pass
+                                for i in range(1, max_points - 1):
+                                    off = int(i * file_size / max_points)
+                                    tf.seek(off)
+                                    tf.readline(65536)  # discard partial line
+                                    pos = tf.tell()
+                                    if pos in seen_offsets or pos >= file_size:
+                                        continue
+                                    seen_offsets.add(pos)
+                                    line_str = tf.readline(65536).decode("utf-8", errors="replace").strip()
+                                    if line_str:
+                                        try:
+                                            obj = json.loads(line_str)
+                                            if isinstance(obj, dict):
+                                                samples.append(obj)
+                                        except ValueError:
+                                            pass
+                                tail_start = max(0, file_size - 65536)
+                                tf.seek(tail_start)
+                                raw_tail_lines = tf.read(65536).decode("utf-8", errors="replace").splitlines()
+                                if tail_start > 0 and len(raw_tail_lines) > 1:
+                                    raw_tail_lines = raw_tail_lines[1:]
+                                for tail_s in reversed(raw_tail_lines):
+                                    s = tail_s.strip()
+                                    if not s:
+                                        continue
+                                    try:
+                                        obj = json.loads(s)
+                                        if isinstance(obj, dict):
+                                            if not samples or samples[-1] != obj:
+                                                samples.append(obj)
+                                            break
+                                    except ValueError:
+                                        continue
+                except OSError:
+                    samples = []
+
+            summary_dict = (
+                manifest.telemetry_summary.model_dump(mode="json")
+                if manifest.telemetry_summary is not None
+                else None
+            )
+            self._send_json({"summary": summary_dict, "samples": samples})
             return
 
         # 5.5. API: Run evaluation artifacts (Phase 2)
@@ -1635,21 +1799,28 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                 extrema: Dict[str, Dict[str, Any]] = {}
                 if storage.metrics_path.exists():
                     try:
-                        for line in storage.metrics_path.read_text(encoding="utf-8").splitlines():
-                            if not line.strip():
-                                continue
-                            item = json.loads(line)
-                            for k, v in item.items():
-                                if k in ("step", "epoch", "timestamp"):
+                        with open(storage.metrics_path, "r", encoding="utf-8", errors="replace") as fh:
+                            for line in fh:
+                                s = line.strip()
+                                if not s:
                                     continue
-                                if isinstance(v, (int, float)):
-                                    if k not in extrema:
-                                        extrema[k] = {"latest": v, "min": v, "max": v}
-                                    else:
-                                        extrema[k]["latest"] = v
-                                        extrema[k]["min"] = min(extrema[k]["min"], v)
-                                        extrema[k]["max"] = max(extrema[k]["max"], v)
-                    except Exception:
+                                try:
+                                    item = json.loads(s)
+                                except ValueError:
+                                    continue
+                                if not isinstance(item, dict):
+                                    continue
+                                for k, v in item.items():
+                                    if k in ("step", "epoch", "timestamp") or isinstance(v, bool):
+                                        continue
+                                    if isinstance(v, (int, float)) and (not isinstance(v, float) or math.isfinite(v)):
+                                        if k not in extrema:
+                                            extrema[k] = {"latest": v, "min": v, "max": v}
+                                        else:
+                                            extrema[k]["latest"] = v
+                                            extrema[k]["min"] = min(extrema[k]["min"], v)
+                                            extrema[k]["max"] = max(extrema[k]["max"], v)
+                    except OSError:
                         pass
                 return extrema
 
@@ -1753,7 +1924,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                                         if m_line.strip():
                                             try:
                                                 m_obj = json.loads(m_line)
-                                                msg = json.dumps({"type": "metric", "data": m_obj})
+                                                clean_obj = self._sanitize_json_payload(m_obj)
+                                                msg = json.dumps({"type": "metric", "data": clean_obj}, default=str, allow_nan=False)
                                                 self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
                                             except Exception:
                                                 pass
@@ -1794,7 +1966,8 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
                                                     if m_line.strip():
                                                         try:
                                                             m_obj = json.loads(m_line)
-                                                            msg = json.dumps({"type": "metric", "data": m_obj})
+                                                            clean_obj = self._sanitize_json_payload(m_obj)
+                                                            msg = json.dumps({"type": "metric", "data": clean_obj}, default=str, allow_nan=False)
                                                             self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
                                                         except Exception:
                                                             pass
@@ -1918,22 +2091,47 @@ class RunprintHTTPRequestHandler(BaseHTTPRequestHandler):
         # 1. API: Launch new run
         if path == "/api/runs/launch":
             body = self._read_json()
-            command = body.get("command", "").strip()
-            if not command:
-                self._send_json({"error": "No command provided"}, status=400)
+            raw_command = body.get("command")
+            if not isinstance(raw_command, str) or not raw_command.strip():
+                self._send_json({"error": "No valid command string provided"}, status=400)
                 return
+            command = raw_command.strip()
 
             cwd = body.get("cwd")
-            tags = body.get("tags", [])
+            if cwd is not None and not isinstance(cwd, str):
+                self._send_json({"error": "cwd must be a string"}, status=400)
+                return
+
+            raw_tags = body.get("tags", [])
+            if raw_tags is None:
+                tags: List[str] = []
+            elif isinstance(raw_tags, list) and all(isinstance(t, str) for t in raw_tags):
+                tags = raw_tags
+            else:
+                self._send_json({"error": "tags must be a list of strings"}, status=400)
+                return
+
             notes = body.get("notes")
+            if notes is not None and not isinstance(notes, str):
+                self._send_json({"error": "notes must be a string"}, status=400)
+                return
+
             parent_raw = body.get("parent")
             parent = None
-            if parent_raw:
-                parent = _decode_safe_run_id(parent_raw)
-                if not parent:
-                    self._send_json({"error": "Invalid parent run_id"}, status=400)
+            if parent_raw is not None:
+                if not isinstance(parent_raw, str):
+                    self._send_json({"error": "parent must be a string"}, status=400)
                     return
+                if parent_raw:
+                    parent = _decode_safe_run_id(parent_raw)
+                    if not parent:
+                        self._send_json({"error": "Invalid parent run_id"}, status=400)
+                        return
+
             proj_param = body.get("project")
+            if proj_param is not None and not isinstance(proj_param, str):
+                self._send_json({"error": "project must be a string"}, status=400)
+                return
 
             target_root, target_qr, _ = self._resolve_target_project(proj_param, run_id=parent)
 

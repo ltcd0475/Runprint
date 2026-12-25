@@ -104,18 +104,19 @@ def test_cli_run_overrides_exit_code_zero(tmp_path: Path, monkeypatch):
     )
 
     result = runner.invoke(main, ["run", "--", "python", "swallow_cuda.py"])
-    # Process exit code was 0
-    assert result.exit_code == 0
-    # But output must indicate failure override
+    # Phase 2: swallowed fatal error behind child exit=0 returns OS exit code 42
+    assert result.exit_code == 42
+    # Output must indicate failure override
     assert "FATAL LOG ERROR DETECTED" in result.output
     assert "Run failed" in result.output
 
-    # Inspect manifest on disk
+    # Inspect manifest on disk (manifest.exit_code preserves original child exit 0)
     qr_dir = tmp_path / ".qr"
     index = RunIndex(qr_dir / "index.sqlite")
     runs = index.list_runs(limit=1)
     assert len(runs) == 1
     assert runs[0]["status"] == "failed"
+    assert runs[0]["exit_code"] == 0
     assert "Launch Timeout" in str(runs[0]["error_reason"])
 
 
