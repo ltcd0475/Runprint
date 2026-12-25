@@ -7,7 +7,6 @@ Commands: init, run, list, show, rerun, doctor, diff.
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -16,7 +15,7 @@ from pathlib import Path
 import platform
 import shutil
 import sys
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 # Ensure UTF-8 output on Windows consoles
 if sys.platform == "win32":
@@ -29,56 +28,25 @@ if sys.platform == "win32":
         pass
 
 import click
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-from rich.text import Text
 
 from qr import __version__
-from qr.bundle import create_reproducibility_bundle, unpack_reproducibility_bundle
-from qr.error_detector import scan_logs_for_fatal_errors
-from qr.manifest import (
-    ArtifactItem,
-    DatasetInput,
-    RunInputs,
-    RunManifest,
-    Timestamps,
-)
 from qr.project import (
-    WorkspaceManager,
     find_project_root,
-    find_workspace_child_projects,
-    find_workspace_projects,
     get_qr_dir,
     init_project,
     is_project_initialized,
 )
-from qr.rerun import (
-    cleanup_isolated_worktree,
-    create_isolated_worktree,
-    run_rerun_preflight,
-)
-from qr.snapshot.code_sniffer import CodeTreeSniffer
-from qr.snapshot.git import capture_git_snapshot
-from qr.snapshot.hardware import capture_hardware_snapshot
-from qr.snapshot.runtime import capture_runtime_snapshot
-from qr.storage.index import (
-    RunIndex,
-    compute_execution_fingerprint,
-    copy_runs_from_source,
-    extract_entrypoint,
-)
-from qr.storage.local import (
-    RunStorage,
-    generate_next_version_run_id,
-    generate_run_id,
-    resolve_run_id,
-)
-from qr.subprocess_runner import run_command_with_tee
-from qr.time_machine import check_workspace_safety, fork_run_to_workspace
 
-console = Console()
+_CONSOLE = None
+
+
+def _get_console():
+    """Lazily instantiate Rich Console so lightweight CLI commands skip Rich import overhead."""
+    global _CONSOLE
+    if _CONSOLE is None:
+        from rich.console import Console
+        _CONSOLE = Console()
+    return _CONSOLE
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -94,6 +62,9 @@ def main():
 @click.option("--name", default=None, help="Custom project name")
 def init(name: Optional[str]):
     """Initialize a QR project in the current directory."""
+    from rich.panel import Panel
+
+    console = _get_console()
     cwd = Path.cwd()
     qr_dir = init_project(cwd, project_name=name)
     console.print(
@@ -142,11 +113,10 @@ def _coerce_param_value(val: str):
         return val
 
 
-from qr.sdk import TAG_FLAG_KEYS, canonical_param_key, _normalize_tags
-
-
 def extract_cli_parameters(cmd_list: List[str]):
     """Extract config files and CLI flags/parameters from command."""
+    from qr.sdk import TAG_FLAG_KEYS, canonical_param_key
+
     configs: List[str] = []
     params: Dict[str, Any] = {}
     detected_tags: List[str] = []
@@ -227,6 +197,33 @@ def run(
     Example:
       qr run --tag baseline -- python train.py --config configs/baseline.yaml
     """
+    from concurrent.futures import ThreadPoolExecutor
+    from rich import box
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+    from qr.error_detector import scan_logs_for_fatal_errors
+    from qr.manifest import DatasetInput, RunInputs, RunManifest, Timestamps
+    from qr.sdk import _normalize_tags, canonical_param_key
+    from qr.snapshot.code_sniffer import CodeTreeSniffer
+    from qr.snapshot.git import capture_git_snapshot, compute_git_patch_hash
+    from qr.snapshot.hardware import capture_hardware_snapshot
+    from qr.snapshot.runtime import capture_runtime_snapshot
+    from qr.storage.index import (
+        RunIndex,
+        compute_execution_fingerprint,
+        extract_entrypoint,
+    )
+    from qr.storage.local import (
+        RunStorage,
+        generate_next_version_run_id,
+        generate_run_id,
+        validate_safe_run_id,
+    )
+    from qr.subprocess_runner import run_command_with_tee
+
+    console = _get_console()
+
     cmd_list: List[str] = list(command)
     # Strip leading '--' if present
     if cmd_list and cmd_list[0] == "--":
@@ -279,7 +276,11 @@ def run(
             param_overrides[k] = {"cli_value": v, "code_value": ast_defaults[k]}
 
     if run_id_override:
-        run_id = run_id_override
+        try:
+            run_id = validate_safe_run_id(run_id_override)
+        except ValueError as e:
+            console.print(f"[bold red]Error:[/bold red] {e}")
+            sys.exit(1)
     elif parent:
         run_id = generate_next_version_run_id(parent, qr_dir)
     else:
@@ -288,8 +289,36 @@ def run(
     storage = RunStorage(qr_dir, run_id)
     run_dir = storage.init_run_dir()
 
-    # Pre-run Snapshots
-    git_snap = capture_git_snapshot(project_root, run_dir)
+    # Pre-run Snapshots executed concurrently (git, runtime, hardware, AST code sniffer)
+    code_footprint_meta = None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_git = pool.submit(capture_git_snapshot, project_root, run_dir)
+        f_rt = pool.submit(
+            capture_runtime_snapshot,
+            run_dir,
+            repo_root=project_root,
+            python_executable=venv_python,
+            script_path=script_file,
+        )
+        f_hw = pool.submit(capture_hardware_snapshot)
+        f_code = (
+            pool.submit(
+                lambda: CodeTreeSniffer(project_root, run_dir).sniff_and_package(
+                    entrypoint_str, cmd_list
+                )
+            )
+            if entrypoint_str
+            else None
+        )
+        git_snap = f_git.result()
+        runtime_snap = f_rt.result()
+        hardware_snap = f_hw.result()
+        if f_code is not None:
+            try:
+                code_footprint_meta = f_code.result()
+            except Exception:
+                code_footprint_meta = None
+
     if git_snap and git_snap.dirty:
         warning_text = Text("[!] Working tree contains uncommitted changes. Snapshotting diff:\n", style="bold yellow")
         for f in git_snap.modified_files[:10]:
@@ -298,11 +327,18 @@ def run(
             warning_text.append(f"  ... and {len(git_snap.modified_files) - 10} more\n", style="dim yellow")
         console.print(warning_text)
 
-    # Compute execution fingerprint
+    git_patch_hash = (
+        compute_git_patch_hash(run_dir / git_snap.diff_file)
+        if (git_snap and git_snap.dirty and git_snap.diff_file)
+        else None
+    )
+
+    # Compute execution fingerprint (includes dirty patch hash to distinguish distinct dirty states)
     fingerprint = compute_execution_fingerprint(
         command=cmd_list,
         git_commit=git_snap.commit if git_snap else None,
         git_dirty=git_snap.dirty if git_snap else False,
+        git_patch_hash=git_patch_hash,
         parameters=merged_params,
     )
 
@@ -345,7 +381,16 @@ def run(
                 if cand_manifest:
                     cand_commit = cand_manifest.git.commit if cand_manifest.git else None
                     cand_dirty = cand_manifest.git.dirty if cand_manifest.git else False
-                    code_id = ((git_snap.commit if git_snap else None) == cand_commit and (git_snap.dirty if git_snap else False) == cand_dirty)
+                    cand_patch_hash = (
+                        compute_git_patch_hash(cand_storage.run_dir / cand_manifest.git.diff_file)
+                        if (cand_manifest.git and cand_manifest.git.dirty and cand_manifest.git.diff_file)
+                        else None
+                    )
+                    code_id = (
+                        (git_snap.commit if git_snap else None) == cand_commit
+                        and (git_snap.dirty if git_snap else False) == cand_dirty
+                        and git_patch_hash == cand_patch_hash
+                    )
 
                     cand_params = cand_manifest.inputs.parameters or {}
                     changed_p = {k: f"{cand_params[k]} -> {v}" for k, v in merged_params.items() if k in cand_params and str(cand_params[k]) != str(v)}
@@ -360,18 +405,6 @@ def run(
                         console.print(
                             f"[dim yellow][📝 Script Code Modified][/dim yellow] Script [bold]{entrypoint_str}[/bold] has changed since prior run [bold]{cand['run_id']}[/bold]. Archiving fresh code snapshot."
                         )
-
-    runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root, python_executable=venv_python, script_path=script_file)
-    hardware_snap = capture_hardware_snapshot()
-
-    # Capture Minimal Code Footprint via AST CodeTreeSniffer
-    code_footprint_meta = None
-    if entrypoint_str:
-        try:
-            sniffer = CodeTreeSniffer(project_root, run_dir)
-            code_footprint_meta = sniffer.sniff_and_package(entrypoint_str, cmd_list)
-        except Exception:
-            pass
 
     manifest = RunManifest(
         run_id=run_id,
@@ -420,8 +453,9 @@ def run(
     }
 
     # If executing with a restored virtual environment, isolate PATH and VIRTUAL_ENV
+    # IMPORTANT: never .resolve() symlinks on POSIX venv python, or CPython loses pyvenv.cfg!
     if venv_python:
-        py_path = Path(venv_python).resolve()
+        py_path = Path(os.path.abspath(venv_python))
         bin_dir = py_path.parent
         venv_root = bin_dir.parent
 
@@ -466,12 +500,22 @@ def run(
         env_overrides["PYTHONPATH"] = f"{qr_pkg_dir}{os.pathsep}{curr_pypath}" if curr_pypath else qr_pkg_dir
 
 
+    def _on_child_start(child_pid: int) -> None:
+        try:
+            manifest.pid = child_pid
+            (run_dir / "run.pid").write_text(str(child_pid), encoding="utf-8")
+            # Update SQLite pid column directly without clobbering early child SDK writes to manifest.json
+            index.update_run_pid(run_id, child_pid)
+        except Exception:
+            pass
+
     exec_result = run_command_with_tee(
         command=cmd_list,
         cwd=work_dir,
         stdout_log_path=storage.stdout_path,
         stderr_log_path=storage.stderr_path,
         env_overrides=env_overrides,
+        on_start=_on_child_start,
     )
 
     # Preserve in-code updates (tags, parameters, parameter_overrides, notes) written by child process
@@ -550,8 +594,6 @@ def run(
     storage.save_manifest(manifest)
 
     # Update SQLite index
-    db_path = qr_dir / "index.sqlite"
-    index = RunIndex(db_path)
     index.upsert_run(manifest)
 
     if fatal_log_match:
@@ -588,6 +630,10 @@ def run(
 @click.option("--tag", "-t", default=None, help="Filter runs by tag")
 def list_runs(limit: int, tag: Optional[str]):
     """List recorded experiments, optionally filtered by tag."""
+    from rich.table import Table
+    from qr.storage.index import RunIndex
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found. Run 'qr init' first.[/yellow]")
@@ -602,9 +648,7 @@ def list_runs(limit: int, tag: Optional[str]):
     if runs_dir.is_dir():
         try:
             disk_dirs = [d for d in runs_dir.iterdir() if d.is_dir() and (d / "manifest.json").is_file()]
-            with index._get_connection() as conn:
-                cur = conn.execute("SELECT COUNT(*) FROM runs")
-                db_count = cur.fetchone()[0]
+            db_count = index.count_runs()
             if len(disk_dirs) != db_count:
                 index.sync_with_filesystem(qr_dir, prune=True)
         except Exception:
@@ -674,6 +718,13 @@ def show(run_id: str, json_output: bool = False):
         write_report(inspect_run(storage, manifest))
         return
 
+    from rich import box
+    from rich.panel import Panel
+    from rich.table import Table
+    from qr.storage.index import RunIndex
+    from qr.storage.local import RunStorage, resolve_run_id
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found.[/yellow]")
@@ -942,6 +993,14 @@ def rerun(
     recreate_env: bool,
 ):
     """Re-execute a previous run with reproducibility preflight and lineage tracking."""
+    from qr.rerun import (
+        cleanup_isolated_worktree,
+        create_isolated_worktree,
+        run_rerun_preflight,
+    )
+    from qr.storage.local import RunStorage, resolve_run_id
+
+    console = _get_console()
     if reproduce:
         isolated = True
         restore_env = True
@@ -1043,6 +1102,13 @@ def rerun(
 @click.option("--fix", is_flag=True, default=False, help="Auto-repair orphaned or unindexed runs")
 def doctor(fix: bool):
     """Diagnose repository health, detect orphaned/interrupted runs, and sync SQLite cache."""
+    from rich.table import Table
+    from qr.error_detector import scan_logs_for_fatal_errors
+    from qr.storage.index import RunIndex
+    from qr.storage.local import RunStorage
+    from qr.subprocess_runner import is_pid_alive
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found. Run 'qr init' first.[/yellow]")
@@ -1065,11 +1131,27 @@ def doctor(fix: bool):
     else:
         table.add_row("Project Config", "[red][MISSING][/red]", "project.json missing")
 
-    # 2. Check for orphaned runs
+    # 2. Check for orphaned runs (check ALL candidate PIDs so live runs are never corrupted)
     orphaned_runs = []
+    live_running_count = 0
     for r in runs:
         if r.status == "running":
-            orphaned_runs.append(r)
+            candidate_pids: List[int] = []
+            for cand in (r.pid, r.runtime.pid if r.runtime else None):
+                if cand and int(cand) not in candidate_pids:
+                    candidate_pids.append(int(cand))
+            pid_file = qr_dir / "runs" / r.run_id / "run.pid"
+            if pid_file.is_file():
+                try:
+                    pf_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                    if pf_pid not in candidate_pids:
+                        candidate_pids.append(pf_pid)
+                except Exception:
+                    pass
+            if any(is_pid_alive(p) for p in candidate_pids):
+                live_running_count += 1
+            else:
+                orphaned_runs.append(r)
 
     if orphaned_runs:
         st_color = "[yellow]REPAIRED[/yellow]" if fix else "[red][ORPHANED][/red]"
@@ -1081,20 +1163,34 @@ def doctor(fix: bool):
         if fix:
             for r in orphaned_runs:
                 r.status = "interrupted"
-                r.timestamps.finished_at = datetime.now(timezone.utc).isoformat()
+                finished_dt = datetime.now(timezone.utc)
+                r.timestamps.finished_at = finished_dt.isoformat()
+                if r.duration_seconds is None and r.timestamps and r.timestamps.started_at:
+                    try:
+                        started_dt = datetime.fromisoformat(r.timestamps.started_at.replace("Z", "+00:00"))
+                        if started_dt.tzinfo is None:
+                            started_dt = started_dt.replace(tzinfo=timezone.utc)
+                        r.duration_seconds = max(0.0, round((finished_dt - started_dt).total_seconds(), 4))
+                    except Exception:
+                        pass
                 storage = RunStorage(qr_dir, r.run_id)
                 storage.save_manifest(r)
                 index.upsert_run(r)
     else:
-        table.add_row("Active Runs", "[green][OK][/green]", "All recorded runs properly finalized")
+        ok_msg = (
+            f"All recorded runs properly finalized ({live_running_count} active)"
+            if live_running_count
+            else "All recorded runs properly finalized"
+        )
+        table.add_row("Active Runs", "[green][OK][/green]", ok_msg)
 
-    # 3. Check SQLite Index consistency
-    indexed_rows = index.list_runs(limit=1000)
-    if len(indexed_rows) != len(runs):
+    # 3. Check SQLite Index consistency (strictly read-only count without auto_reconcile or 1000 cap)
+    indexed_count = index.count_runs()
+    if indexed_count != len(runs):
         table.add_row(
             "SQLite Index",
             "[yellow]REBUILT[/yellow]" if fix else "[yellow]OUT OF SYNC[/yellow]",
-            f"Index has {len(indexed_rows)} rows, but filesystem has {len(runs)} manifests",
+            f"Index has {indexed_count} rows, but filesystem has {len(runs)} manifests",
         )
         if fix:
             index.rebuild_from_manifests(runs)
@@ -1156,7 +1252,7 @@ def doctor(fix: bool):
         table.add_row("Execution Integrity", "[green][OK][/green]", "Zero swallowed CUDA/OOM errors in completed runs")
 
     console.print(table)
-    if not fix and (orphaned_runs or len(indexed_rows) != len(runs) or missing_scores or swallowed_error_runs):
+    if not fix and (orphaned_runs or indexed_count != len(runs) or missing_scores or swallowed_error_runs):
         console.print("\n[yellow]Run [bold]qr doctor --fix[/bold] to auto-repair these issues.[/yellow]")
 
 
@@ -1183,6 +1279,10 @@ def doctor(fix: bool):
 )
 def sync_cmd(source_path: Optional[Path], prune: bool, quiet: bool):
     """Synchronize SQLite index cache with experiment runs on disk (.qr/runs)."""
+    from rich.table import Table
+    from qr.storage.index import RunIndex, copy_runs_from_source
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found. Run 'qr init' first.[/yellow]")
@@ -1248,6 +1348,10 @@ def diff(run_id_1: str, run_id_2: str, json_output: bool = False):
         write_report(compare_runs(baseline, current))
         return
 
+    from rich.table import Table
+    from qr.storage.local import RunStorage, resolve_run_id
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found.[/yellow]")
@@ -1344,6 +1448,10 @@ def env_group():
 @click.argument("run_id")
 def env_diff_cmd(run_id: str):
     """Compare recorded packages of a run against the current Python environment."""
+    from rich.table import Table
+    from qr.storage.local import RunStorage, resolve_run_id
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found.[/yellow]")
@@ -1421,6 +1529,9 @@ def env_diff_cmd(run_id: str):
 @env_group.command(name="list")
 def env_list_cmd():
     """List all cached virtual environments managed by qr."""
+    from rich.table import Table
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[yellow]No QR project found.[/yellow]")
@@ -1463,6 +1574,9 @@ def env_list_cmd():
 @click.option("--all", "clean_all", is_flag=True, help="Remove all cached virtual environments.")
 def env_clean_cmd(run_id: Optional[str], clean_all: bool):
     """Clean cached virtual environments created for reruns."""
+    from qr.storage.local import resolve_run_id
+
+    console = _get_console()
     if not run_id and not clean_all:
         console.print("[yellow]Specify either --run-id <run_id> or --all to clean environments.[/yellow]")
         return
@@ -1493,7 +1607,15 @@ def env_clean_cmd(run_id: Optional[str], clean_all: bool):
 def ui_cmd(port: int, host: str, no_browser: bool, workspace: bool, single: bool):
     """Launch the Runprint Interactive Web Dashboard (Reproducibility & Experiment Hub)."""
     import webbrowser
+    from rich.panel import Panel
+    from qr.project import (
+        WorkspaceManager,
+        find_workspace_child_projects,
+        find_workspace_projects,
+    )
     from qr.ui.server import create_server
+
+    console = _get_console()
 
     is_workspace = False
     wm = None
@@ -1588,13 +1710,19 @@ def ui_cmd(port: int, host: str, no_browser: bool, workspace: bool, single: bool
 @click.option("--force", is_flag=True, default=False, help="Bypass dirty workspace safety check")
 def fork(run_id: str, branch: Optional[str], force: bool):
     """Fork a historical run into the workspace (Code Time-Machine)."""
+    from rich import box
+    from rich.table import Table
+    from qr.storage.local import RunStorage, resolve_run_id
+    from qr.time_machine import fork_run_to_workspace
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[bold red]Error:[/bold red] Not inside a QR project directory.")
         sys.exit(1)
 
     qr_dir = get_qr_dir(project_root)
-    resolved_id = resolve_run_id(run_id, qr_dir)
+    resolved_id = resolve_run_id(qr_dir, run_id)
     storage = RunStorage(qr_dir, resolved_id)
 
     if not storage.manifest_path.exists():
@@ -1647,13 +1775,18 @@ def fork(run_id: str, branch: Optional[str], force: bool):
 @click.option("-o", "--output", default=None, help="Output ZIP file path (default: bundle_<run_id>.zip)")
 def pack_cmd(run_id: str, output: Optional[str]):
     """Package a run into a standalone reproducibility bundle (.zip)."""
+    from rich.panel import Panel
+    from qr.bundle import create_reproducibility_bundle
+    from qr.storage.local import RunStorage, resolve_run_id
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         console.print("[bold red]Error:[/bold red] Not inside a QR project directory.")
         sys.exit(1)
 
     qr_dir = get_qr_dir(project_root)
-    resolved_id = resolve_run_id(run_id, qr_dir)
+    resolved_id = resolve_run_id(qr_dir, run_id)
     storage = RunStorage(qr_dir, resolved_id)
 
     if not storage.manifest_path.exists():
@@ -1689,13 +1822,17 @@ def pack_cmd(run_id: str, output: Optional[str]):
 @click.option("-o", "--output", default=None, help="Output ZIP file path")
 def bundle_cmd(run_id: str, output: Optional[str]):
     """Alias for 'qr pack'."""
-    pack_cmd(run_id=run_id, output=output)
+    click.get_current_context().invoke(pack_cmd, run_id=run_id, output=output)
 
 
 @main.command(name="unpack")
 @click.argument("zip_path", type=click.Path(exists=True))
 def unpack_cmd(zip_path: str):
     """Import a standalone reproducibility bundle (.zip) into the local Runprint Hub."""
+    from rich.panel import Panel
+    from qr.bundle import unpack_reproducibility_bundle
+
+    console = _get_console()
     project_root = find_project_root()
     if not project_root:
         project_root = Path.cwd()

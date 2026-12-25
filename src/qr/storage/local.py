@@ -19,6 +19,68 @@ from qr.manifest import RunManifest
 
 BASE62_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
+_SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_WIN_RESERVED_NAMES = frozenset(
+    {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def is_safe_run_id(run_id: Optional[str]) -> bool:
+    """
+    Strict allowlist check for run_id directory names.
+    Rejects path separators, shell metacharacters, CRLF, leading/trailing dots/spaces,
+    and Windows reserved device names (CON, NUL, COM1-9, LPT1-9, etc.).
+    """
+    if not run_id or not isinstance(run_id, str):
+        return False
+    if not _SAFE_RUN_ID_RE.fullmatch(run_id):
+        return False
+    if run_id.endswith(".") or ".." in run_id:
+        return False
+    stem = run_id.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        return False
+    return True
+
+
+def validate_safe_run_id(run_id: str) -> str:
+    """Validate run_id against strict allowlist; raise ValueError if unsafe."""
+    if not is_safe_run_id(run_id):
+        raise ValueError(f"Unsafe or invalid run_id: {run_id!r}")
+    return run_id
+
+
+def safe_relative_path(base_dir: Path, rel_path: str) -> Path:
+    """
+    Resolve a relative path strictly inside `base_dir`.
+    Rejects NUL bytes, colons anywhere (blocks drive letters & Windows NTFS ADS),
+    leading slashes, '.'/'..' traversal, trailing dots/spaces, and Windows reserved names.
+    """
+    if not rel_path or not isinstance(rel_path, str) or "\x00" in rel_path:
+        raise ValueError(f"Unsafe empty or NUL path: {rel_path!r}")
+    normalized = rel_path.replace("\\", "/")
+    if normalized.startswith("/") or ":" in normalized:
+        raise ValueError(f"Absolute path, drive prefix, or NTFS ADS not allowed: {rel_path!r}")
+    parts = [p for p in normalized.split("/") if p]
+    if not parts:
+        raise ValueError(f"Empty path after normalization: {rel_path!r}")
+    for part in parts:
+        if part in (".", "..") or part.endswith((".", " ")) or part.startswith(" "):
+            raise ValueError(f"Unsafe path component {part!r} in {rel_path!r}")
+        if part.split(".", 1)[0].upper() in _WIN_RESERVED_NAMES:
+            raise ValueError(f"Reserved device name {part!r} in {rel_path!r}")
+    base_resolved = base_dir.resolve()
+    dest = (base_resolved / Path(*parts)).resolve()
+    try:
+        dest.relative_to(base_resolved)
+    except ValueError as exc:
+        raise ValueError(f"Path traversal blocked: {rel_path!r}") from exc
+    return dest
+
 
 def _encode_base62(num: int, length: int = 8) -> str:
     """Encode an integer into a fixed-length Base62 string."""
@@ -155,7 +217,7 @@ def generate_next_version_run_id(parent_run_id: str, qr_dir: Path) -> str:
 
 def resolve_run_id(qr_dir: Path, query: str) -> str:
     """
-    Resolve a user query to an existing run ID.
+    Resolve a user query to an existing run ID in a single directory scan.
     Supports exact match, shorthand without -v (resolves to highest version),
     partial/shorthand substring matching, or returns query as-is.
     """
@@ -163,35 +225,36 @@ def resolve_run_id(qr_dir: Path, query: str) -> str:
     if not runs_dir.is_dir() or not query:
         return query
 
-    # 1. Exact match
+    # 1. Exact match (O(1) stat)
     if (runs_dir / query).is_dir():
         return query
 
-    # 2. Query without version suffix (e.g. QR-261007-0132-7IJdTapI) -> pick highest version
-    candidates = []
-    for item in runs_dir.iterdir():
-        if item.is_dir() and (item.name == query or item.name.startswith(f"{query}-v")):
-            m = re.search(r"-v(\d+)$", item.name)
-            ver = int(m.group(1)) if m else 1
-            candidates.append((ver, item.name))
-
-    if candidates:
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        return candidates[0][1]
-
-    # 3. Fuzzy / Shorthand lookup (e.g. user types "7IJdTapI" or "261007-0132")
+    # 2. Single-pass scan for version-family prefix matches and fuzzy substring matches
+    version_candidates = []
     partial_matches = []
     q_lower = query.lower()
+    prefix_v = f"{query}-v"
+
     for item in runs_dir.iterdir():
-        if item.is_dir() and q_lower in item.name.lower():
-            m = re.search(r"-v(\d+)$", item.name)
+        if not item.is_dir():
+            continue
+        name = item.name
+        if name == query or name.startswith(prefix_v):
+            m = re.search(r"-v(\d+)$", name)
             ver = int(m.group(1)) if m else 1
-            partial_matches.append((ver, item.name))
+            version_candidates.append((ver, name))
+        elif q_lower in name.lower():
+            m = re.search(r"-v(\d+)$", name)
+            ver = int(m.group(1)) if m else 1
+            partial_matches.append((ver, name))
+
+    if version_candidates:
+        version_candidates.sort(key=lambda x: x[0], reverse=True)
+        return version_candidates[0][1]
 
     if len(partial_matches) == 1:
         return partial_matches[0][1]
     elif len(partial_matches) > 1:
-        # If all matches belong to the same base run ID family, return highest version
         base_runs = {extract_base_run_id(name) for _, name in partial_matches}
         if len(base_runs) == 1:
             partial_matches.sort(key=lambda x: x[0], reverse=True)
@@ -202,13 +265,21 @@ def resolve_run_id(qr_dir: Path, query: str) -> str:
 
 
 def atomic_write_text(target_path: Path, content: str) -> None:
-    """Atomically write text content using a temporary file and replace."""
+    """Atomically write text content using a temporary file and replace with Windows NTFS retry."""
     target_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = target_path.with_name(f".{target_path.name}.tmp_{secrets.token_hex(4)}")
     try:
         temp_path.write_text(content, encoding="utf-8")
-        # os.replace is atomic on POSIX and Windows (Python 3.3+)
-        os.replace(temp_path, target_path)
+        # os.replace is atomic on POSIX and Windows; retry briefly on Windows NTFS sharing contention
+        for attempt in range(5):
+            try:
+                os.replace(temp_path, target_path)
+                return
+            except PermissionError:
+                if attempt < 4:
+                    time.sleep(0.015 * (attempt + 1))
+                    continue
+                raise
     finally:
         if temp_path.exists():
             try:

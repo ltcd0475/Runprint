@@ -26,8 +26,8 @@ def find_project_root(start_dir: Optional[Path] = None) -> Optional[Path]:
     for parent in [current, *current.parents]:
         if (parent / QR_DIR_NAME).is_dir():
             return parent
-        if (parent / ".git").is_dir():
-            # If inside a git repo without .qr/, it's a candidate root
+        if (parent / ".git").exists():
+            # If inside a git repo, worktree, or submodule without .qr/, it's a candidate root
             return parent
     return None
 

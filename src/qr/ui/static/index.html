@@ -8477,12 +8477,14 @@
                 if (iconEl) iconEl.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
                 if (titleEl) titleEl.textContent = 'Exact Duplicate Run Detected (100% Match)';
                 if (desc) {
+                  const safeRunId = escapeHtml(String(data.run_id || ''));
+                  const safeStatus = escapeHtml(String(data.status || ''));
                   if (data.status === 'completed') {
-                    desc.innerHTML = `Run <strong style="color:var(--text-main);">${data.run_id}</strong> completed with <strong>exact same code and arguments</strong>. You can view it, rerun it as v2 to preserve lineage DAG, or proceed with a new run.`;
+                    desc.innerHTML = `Run <strong style="color:var(--text-main);">${safeRunId}</strong> completed with <strong>exact same code and arguments</strong>. You can view it, rerun it as v2 to preserve lineage DAG, or proceed with a new run.`;
                   } else if (data.status === 'interrupted' || data.status === 'failed') {
-                    desc.innerHTML = `Run <strong style="color:var(--text-main);">${data.run_id}</strong> (${data.status}) has identical code and parameters. Would you like to resume/rerun it as v2?`;
+                    desc.innerHTML = `Run <strong style="color:var(--text-main);">${safeRunId}</strong> (${safeStatus}) has identical code and parameters. Would you like to resume/rerun it as v2?`;
                   } else {
-                    desc.innerHTML = `An identical active run <strong style="color:var(--text-main);">${data.run_id}</strong> is already registered.`;
+                    desc.innerHTML = `An identical active run <strong style="color:var(--text-main);">${safeRunId}</strong> is already registered.`;
                   }
                 }
                 if (btnRerun) btnRerun.style.display = 'inline-flex';
@@ -8494,7 +8496,7 @@
                 if (iconEl) iconEl.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>';
                 if (titleEl) titleEl.textContent = 'Sister Run Detected (Parameter Sweep / Variant)';
                 if (desc) {
-                  desc.innerHTML = `Shares <strong>identical code</strong> with <strong style="color:var(--text-main);">${data.run_id}</strong>, but has different hyperparameters. This will be linked as a Sister Run in your experiment lineage graph.`;
+                  desc.innerHTML = `Shares <strong>identical code</strong> with <strong style="color:var(--text-main);">${escapeHtml(String(data.run_id || ''))}</strong>, but has different hyperparameters. This will be linked as a Sister Run in your experiment lineage graph.`;
                 }
                 if (btnRerun) btnRerun.style.display = 'none';
 
@@ -8505,13 +8507,17 @@
                   const changed = deltas.changed || {};
                   const added = deltas.added || {};
                   for (const [k, v] of Object.entries(changed)) {
-                    deltaHtml += `<div>• <span style="color:var(--text-muted);">${k}:</span> <span style="color:var(--color-amber);">${v.old}</span> &rarr; <span style="color:var(--color-green);">${v.new}</span></div>`;
+                    const oldVal = (v && typeof v === 'object') ? v.old : '';
+                    const newVal = (v && typeof v === 'object') ? v.new : v;
+                    deltaHtml += `<div>• <span style="color:var(--text-muted);">${escapeHtml(String(k))}:</span> <span style="color:var(--color-amber);">${escapeHtml(String(oldVal))}</span> &rarr; <span style="color:var(--color-green);">${escapeHtml(String(newVal))}</span></div>`;
                   }
                   for (const [k, v] of Object.entries(added)) {
-                    deltaHtml += `<div>• <span style="color:var(--color-green);">+${k}: ${v}</span> (new)</div>`;
+                    deltaHtml += `<div>• <span style="color:var(--color-green);">+${escapeHtml(String(k))}: ${escapeHtml(String(v))}</span> (new)</div>`;
                   }
                   deltasBox.innerHTML = deltaHtml;
                   deltasBox.style.display = 'block';
+                } else if (deltasBox) {
+                  deltasBox.style.display = 'none';
                 }
               } else if (data.match_type === 'code_modified') {
                 alertBox.style.background = 'rgba(168, 85, 247, 0.12)';
@@ -8520,7 +8526,7 @@
                 if (iconEl) iconEl.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
                 if (titleEl) titleEl.textContent = 'Script Code Modified Since Prior Run';
                 if (desc) {
-                  desc.innerHTML = `Script <strong style="color:var(--text-main);">${escapeHtml(data.entrypoint || '')}</strong> was previously executed in <strong style="color:var(--text-main);">${data.run_id}</strong>, but the code has changed. A fresh snapshot will be archived.`;
+                  desc.innerHTML = `Script <strong style="color:var(--text-main);">${escapeHtml(String(data.entrypoint || ''))}</strong> was previously executed in <strong style="color:var(--text-main);">${escapeHtml(String(data.run_id || ''))}</strong>, but the code has changed. A fresh snapshot will be archived.`;
                 }
                 if (btnRerun) btnRerun.style.display = 'none';
                 if (deltasBox) deltasBox.style.display = 'none';
@@ -10137,20 +10143,46 @@
       }
     }
 
+    let studioDupCheckSeq = 0;
+    let studioDupAbortController = null;
+
     async function checkStudioDuplicateDebounced() {
       clearTimeout(studioDupCheckTimeout);
       studioDupCheckTimeout = setTimeout(async () => {
         const cmd = document.getElementById('studio-cmd-input').value.trim();
         const alertBox = document.getElementById('studio-dup-alert');
         if (!cmd) {
+          studioDupCheckSeq++;
+          if (studioDupAbortController) {
+            try { studioDupAbortController.abort(); } catch (_) {}
+            studioDupAbortController = null;
+          }
           if (alertBox) alertBox.style.display = 'none';
           studioLatestDuplicate = null;
           return;
         }
 
+        const reqSeq = ++studioDupCheckSeq;
+        if (studioDupAbortController) {
+          try { studioDupAbortController.abort(); } catch (_) {}
+        }
+        studioDupAbortController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+
         try {
-          const res = await fetch(`/api/preflight/duplicate?command=${encodeURIComponent(cmd)}`);
+          const targetProjEl = document.getElementById('studio-target-project-select');
+          const studioProj = (targetProjEl && targetProjEl.value)
+            ? targetProjEl.value
+            : (typeof currentSelectedProject !== 'undefined' ? currentSelectedProject : '__all__');
+          let dupUrl = `/api/runs/check-duplicate?cmd=${encodeURIComponent(cmd)}`;
+          if (studioProj && studioProj !== '__all__') {
+            dupUrl += `&project=${encodeURIComponent(studioProj)}`;
+          }
+          const fetchOpts = studioDupAbortController ? { signal: studioDupAbortController.signal } : {};
+          const res = await fetch(dupUrl, fetchOpts);
           const data = await res.json();
+          if (reqSeq !== studioDupCheckSeq) {
+            return; // Ignore out-of-order response from an earlier keystroke
+          }
 
           if (data.is_duplicate || data.match_type === 'sister_run' || data.match_type === 'code_modified') {
             studioLatestDuplicate = data;
@@ -10186,11 +10218,21 @@
                 if (deltasEl && data.audit && data.audit.parameters && data.audit.parameters.deltas) {
                   const d = data.audit.parameters.deltas;
                   const pills = [];
-                  (d.changed || []).forEach(c => pills.push(`<span style="color:var(--color-cyan);">&#916; ${c.key}: ${c.old} &rarr; ${c.new}</span>`));
-                  (d.added || []).forEach(a => pills.push(`<span style="color:var(--color-emerald);">+ ${a.key}: ${a.val}</span>`));
-                  (d.removed || []).forEach(r => pills.push(`<span style="color:var(--color-amber);">- ${r.key}</span>`));
-                  deltasEl.innerHTML = `<strong>Deltas vs ${data.run_id}:</strong> ` + (pills.length > 0 ? pills.join(' | ') : 'None');
+                  for (const [k, v] of Object.entries(d.changed || {})) {
+                    const oldVal = (v && typeof v === 'object') ? v.old : '';
+                    const newVal = (v && typeof v === 'object') ? v.new : v;
+                    pills.push(`<span style="color:var(--color-cyan);">&#916; ${escapeHtml(k)}: ${escapeHtml(String(oldVal))} &rarr; ${escapeHtml(String(newVal))}</span>`);
+                  }
+                  for (const [k, v] of Object.entries(d.added || {})) {
+                    pills.push(`<span style="color:var(--color-emerald);">+ ${escapeHtml(k)}: ${escapeHtml(String(v))}</span>`);
+                  }
+                  for (const [k] of Object.entries(d.removed || {})) {
+                    pills.push(`<span style="color:var(--color-amber);">- ${escapeHtml(k)}</span>`);
+                  }
+                  deltasEl.innerHTML = `<strong>Deltas vs ${escapeHtml(String(data.run_id || ''))}:</strong> ` + (pills.length > 0 ? pills.join(' | ') : 'None');
                   deltasEl.style.display = 'block';
+                } else if (deltasEl) {
+                  deltasEl.style.display = 'none';
                 }
               } else if (data.match_type === 'code_modified') {
                 alertBox.style.background = 'rgba(245, 158, 11, 0.1)';
@@ -10227,6 +10269,7 @@
             studioLatestDuplicate = null;
           }
         } catch (e) {
+          if (e && e.name === 'AbortError') return;
           console.error("Studio duplicate check error:", e);
         }
       }, 350);

@@ -10,11 +10,11 @@ excluding venvs, datasets, caches, and repository junk.
 from __future__ import annotations
 
 import ast
+from collections import deque
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 # Directory names strictly excluded from code dependency analysis
@@ -231,13 +231,13 @@ class CodeTreeSniffer:
 
         # Discovered files set (relative string paths normalized with forward slashes)
         discovered_files: Set[Path] = {entry_path}
-        queue: List[Path] = [entry_path]
+        queue: deque[Path] = deque([entry_path])
         visited: Set[Path] = set()
         all_external_imports: Set[str] = set()
 
         # Recursive AST search
         while queue:
-            curr = queue.pop(0)
+            curr = queue.popleft()
             if curr in visited:
                 continue
             visited.add(curr)
@@ -277,9 +277,10 @@ class CodeTreeSniffer:
             target_file.parent.mkdir(parents=True, exist_ok=True)
 
             try:
-                shutil.copy2(fpath, target_file)
-                file_size = fpath.stat().st_size
-                sha256 = compute_sha256(fpath)
+                raw_bytes = fpath.read_bytes()
+                target_file.write_bytes(raw_bytes)
+                file_size = len(raw_bytes)
+                sha256 = hashlib.sha256(raw_bytes).hexdigest()
                 total_bytes += file_size
 
                 manifest_files.append(

@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,11 +81,20 @@ def parse_freeze_text(text: str) -> Dict[str, str]:
     return packages
 
 
-def get_current_environment_packages() -> Dict[str, str]:
-    """Run `pip freeze` on current python interpreter and return parsed packages dict."""
+def get_current_environment_packages(python_executable: Optional[str] = None) -> Dict[str, str]:
+    """Return installed packages dict using the shared fast in-process freeze generator."""
     try:
+        from qr.snapshot.runtime import generate_pip_freeze_text
+
+        text = generate_pip_freeze_text(python_executable=python_executable)
+        if text is not None:
+            return parse_freeze_text(text)
+    except Exception:
+        pass
+    try:
+        py_bin = python_executable or sys.executable
         proc = subprocess.run(
-            [sys.executable, "-m", "pip", "freeze"],
+            [py_bin, "-m", "pip", "freeze"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -140,12 +151,18 @@ def diff_environments(
     version_mismatches: Dict[str, Tuple[str, str]] = {}
     matching: Dict[str, str] = {}
 
+    def _is_editable_equiv(v1: str, v2: str) -> bool:
+        """Match legacy `-e ...` ('editable') lock entries with Phase 1 `pkg @ file://...`."""
+        return (v1 == "editable" and v2.startswith("file://")) or (
+            v2 == "editable" and v1.startswith("file://")
+        )
+
     for pkg, rec_ver in recorded_pkgs.items():
         if pkg not in current_pkgs:
             missing[pkg] = rec_ver
         else:
             cur_ver = current_pkgs[pkg]
-            if cur_ver == rec_ver:
+            if cur_ver == rec_ver or _is_editable_equiv(rec_ver, cur_ver):
                 matching[pkg] = rec_ver
             else:
                 version_mismatches[pkg] = (rec_ver, cur_ver)
@@ -200,6 +217,14 @@ def is_uv_available() -> bool:
         return False
 
 
+def _file_url_to_local_path(url_part: str) -> Path:
+    """Convert a PEP 610 `file://...` URL into a cross-platform local Path (POSIX & Windows)."""
+    parsed = urllib.parse.urlparse(url_part)
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        return Path(f"//{parsed.netloc}{urllib.parse.unquote(parsed.path)}")
+    return Path(urllib.request.url2pathname(parsed.path))
+
+
 def sanitize_freeze_for_install(freeze_text: str) -> str:
     """
     Sanitize recorded pip freeze text so it can be installed reliably into a fresh venv.
@@ -218,8 +243,8 @@ def sanitize_freeze_for_install(freeze_text: str) -> str:
             parts = line.split("@", 1)
             pkg_name = parts[0].strip()
             url_part = parts[1].strip()
-            file_path_str = re.sub(r"^file:///?", "", url_part)
-            if Path(file_path_str).exists():
+            local_path = _file_url_to_local_path(url_part)
+            if local_path.exists():
                 clean_lines.append(line)
             else:
                 if pkg_name:

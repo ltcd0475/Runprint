@@ -13,6 +13,7 @@ Can be run via:
 from __future__ import annotations
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime, timezone
 import hashlib
@@ -20,15 +21,42 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, IO, List, Optional, Tuple, Union
 
 ENV_RUN_ID = "QR_RUN_ID"
 ENV_RUN_DIR = "QR_RUN_DIR"
 
 # Global session state
+_SDK_LOCK = threading.RLock()
 _PROCESS_START_PERF = time.perf_counter()
 _PROCESS_START_ISO = datetime.now(timezone.utc).isoformat()
+_HAS_PREVIOUSLY_FINALIZED: bool = False
+_METRIC_FH: Optional[Tuple[Path, IO[str]]] = None
+
+
+def _close_metric_handle(target_dir: Optional[Path] = None) -> None:
+    """Close persistent metrics.jsonl file handle (optionally scoped to a specific run_dir)."""
+    global _METRIC_FH
+    with _SDK_LOCK:
+        if _METRIC_FH is None:
+            return
+        fh_path, fh = _METRIC_FH
+        if target_dir is not None and fh_path.parent != target_dir:
+            return
+        try:
+            fh.flush()
+        except Exception:
+            pass
+        try:
+            fh.close()
+        except Exception:
+            pass
+        _METRIC_FH = None
+
+
+atexit.register(_close_metric_handle)
 
 _BUFFERED_METRICS: List[Dict[str, Any]] = []
 _BUFFERED_ARTIFACTS: List[Dict[str, Any]] = []
@@ -122,15 +150,23 @@ class _StreamStack:
     def __init__(self):
         self._stack: List[tuple] = []
 
-    def push(self, stdout_path: Path, stderr_path: Path):
+    def push(self, stdout_path: Path, stderr_path: Path) -> bool:
+        stdout_tee: Optional[_TeeStream] = None
+        stderr_tee: Optional[_TeeStream] = None
         try:
-            stdout_tee = _TeeStream(sys.stdout, stdout_path)
-            stderr_tee = _TeeStream(sys.stderr, stderr_path)
-            self._stack.append((sys.stdout, sys.stderr, stdout_tee, stderr_tee))
+            orig_stdout, orig_stderr = sys.stdout, sys.stderr
+            stdout_tee = _TeeStream(orig_stdout, stdout_path)
+            stderr_tee = _TeeStream(orig_stderr, stderr_path)
+            self._stack.append((orig_stdout, orig_stderr, stdout_tee, stderr_tee))
             sys.stdout = stdout_tee
             sys.stderr = stderr_tee
+            return True
         except Exception:
-            pass
+            if stdout_tee is not None:
+                stdout_tee.close()
+            if stderr_tee is not None:
+                stderr_tee.close()
+            return False
 
     def pop(self):
         if not self._stack:
@@ -211,35 +247,122 @@ def _calculate_file_checksum(file_path: Path) -> Optional[str]:
     return None
 
 
+_HASH_CACHE_MIN_BYTES = 1024 * 1024  # 1 MB threshold avoids Windows NTFS ~15.6ms mtime staleness on small files
+
+
+def _resolve_hash_cache_file(target: Path) -> Path:
+    """Use `.qr/hash_cache.json` ONLY if `.qr/` already exists; never create a stray `.qr/` dir."""
+    from qr.cache import get_user_cache_dir
+
+    try:
+        search_start = target if target.is_dir() else target.parent
+        for parent in [search_start, *search_start.parents]:
+            qr_dir = parent / ".qr"
+            if qr_dir.is_dir():
+                return qr_dir / "hash_cache.json"
+        cwd_qr = Path.cwd() / ".qr"
+        if cwd_qr.is_dir():
+            return cwd_qr / "hash_cache.json"
+    except Exception:
+        pass
+    return get_user_cache_dir() / "hash_cache.json"
+
+
 def calculate_path_fingerprint(target: Path) -> Optional[str]:
     """
     Calculate deterministic SHA256 fingerprint for a file or directory.
-    Uses 1MB streaming chunks with no arbitrary size restrictions.
+    Uses 1MB streaming chunks with NTFS-safe `(path, size, mtime_ns)` caching for
+    targets >= 1 MB (bypassable via QR_NO_CACHE=1).
     """
+    from qr.cache import is_cache_disabled, read_json_cache, write_json_cache_atomic
+
     try:
         p = Path(target)
         if not p.exists():
             return None
-        hasher = hashlib.sha256()
+        resolved_str = str(p.resolve())
+        cache_enabled = not is_cache_disabled()
+
         if p.is_file():
+            st = p.stat()
+            cache_key: Optional[str] = None
+            cache_file: Optional[Path] = None
+            if cache_enabled and st.st_size >= _HASH_CACHE_MIN_BYTES:
+                cache_key = f"file|{resolved_str}|{st.st_size}|{st.st_mtime_ns}"
+                cache_file = _resolve_hash_cache_file(p)
+                cached = read_json_cache(cache_file)
+                if cached and isinstance(cached.get(cache_key), str):
+                    return cached[cache_key]
+
+            hasher = hashlib.sha256()
             with open(p, "rb") as f:
                 for chunk in iter(lambda: f.read(1024 * 1024), b""):
                     hasher.update(chunk)
-            return f"sha256:{hasher.hexdigest()}"
+            digest = f"sha256:{hasher.hexdigest()}"
+
+            if cache_key and cache_file:
+                # Re-stat after hashing to avoid caching a file mutated mid-read
+                st_after = p.stat()
+                if st_after.st_size == st.st_size and st_after.st_mtime_ns == st.st_mtime_ns:
+                    cached = read_json_cache(cache_file) or {}
+                    if len(cached) >= 256 and cache_key not in cached:
+                        cached.pop(next(iter(cached)), None)
+                    cached[cache_key] = digest
+                    write_json_cache_atomic(cache_file, cached)
+            return digest
+
         elif p.is_dir():
             files = sorted([item for item in p.rglob("*") if item.is_file()])
             if len(files) > 1000:
+                hasher = hashlib.sha256()
                 for f in files[:1000]:
                     rel = str(f.relative_to(p)).replace("\\", "/")
                     hasher.update(f"{rel}:{f.stat().st_size}".encode("utf-8"))
-            else:
+                return f"sha256:{hasher.hexdigest()}"
+
+            total_size = 0
+            meta_parts: List[str] = []
+            for f in files:
+                rel = str(f.relative_to(p)).replace("\\", "/")
+                st = f.stat()
+                total_size += st.st_size
+                meta_parts.append(f"{rel}:{st.st_size}:{st.st_mtime_ns}")
+
+            cache_key = None
+            cache_file = None
+            if cache_enabled and total_size >= _HASH_CACHE_MIN_BYTES:
+                meta_sig = hashlib.sha256("\n".join(meta_parts).encode("utf-8")).hexdigest()[:24]
+                cache_key = f"dir|{resolved_str}|{total_size}|{meta_sig}"
+                cache_file = _resolve_hash_cache_file(p)
+                cached = read_json_cache(cache_file)
+                if cached and isinstance(cached.get(cache_key), str):
+                    return cached[cache_key]
+
+            hasher = hashlib.sha256()
+            for f in files:
+                rel = str(f.relative_to(p)).replace("\\", "/")
+                hasher.update(rel.encode("utf-8"))
+                with open(f, "rb") as fp:
+                    for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                        hasher.update(chunk)
+            digest = f"sha256:{hasher.hexdigest()}"
+
+            if cache_key and cache_file:
+                # Re-stat directory entries after hashing to avoid caching concurrent mutations
+                after_parts: List[str] = []
+                after_size = 0
                 for f in files:
                     rel = str(f.relative_to(p)).replace("\\", "/")
-                    hasher.update(rel.encode("utf-8"))
-                    with open(f, "rb") as fp:
-                        for chunk in iter(lambda: fp.read(1024 * 1024), b""):
-                            hasher.update(chunk)
-            return f"sha256:{hasher.hexdigest()}"
+                    st_a = f.stat()
+                    after_size += st_a.st_size
+                    after_parts.append(f"{rel}:{st_a.st_size}:{st_a.st_mtime_ns}")
+                if after_size == total_size and after_parts == meta_parts:
+                    cached = read_json_cache(cache_file) or {}
+                    if len(cached) >= 256 and cache_key not in cached:
+                        cached.pop(next(iter(cached)), None)
+                    cached[cache_key] = digest
+                    write_json_cache_atomic(cache_file, cached)
+            return digest
     except Exception:
         pass
     return None
@@ -458,9 +581,9 @@ def log_metric(
 
     payload: Dict[str, Any] = {"timestamp": time.time()}
     if actual_step is not None:
-        payload["step"] = actual_step
+        payload["step"] = _to_serializable(actual_step)
     if actual_epoch is not None:
-        payload["epoch"] = actual_epoch
+        payload["epoch"] = _to_serializable(actual_epoch)
 
     if stage_tag:
         payload["tag"] = str(stage_tag).strip()
@@ -471,14 +594,26 @@ def log_metric(
         elif isinstance(main, (list, tuple, set)):
             payload["main"] = [str(m).strip() for m in main if str(m).strip()]
 
-    payload.update(metric_dict)
+    payload.update(_to_serializable(metric_dict))
 
     run_dir = _get_run_dir()
     if run_dir:
+        global _METRIC_FH
         metrics_path = run_dir / "metrics.jsonl"
         try:
-            with open(metrics_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(payload) + "\n")
+            line = json.dumps(payload) + "\n"
+            with _SDK_LOCK:
+                if _METRIC_FH is not None and (
+                    _METRIC_FH[0] != metrics_path
+                    or _METRIC_FH[1].closed
+                    or not metrics_path.exists()
+                ):
+                    _close_metric_handle()
+                if _METRIC_FH is None:
+                    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+                    _METRIC_FH = (metrics_path, open(metrics_path, "a", encoding="utf-8"))
+                f = _METRIC_FH[1]
+                f.write(line)
                 f.flush()
                 now = time.time()
                 should_fsync = (
@@ -493,9 +628,10 @@ def log_metric(
                     except OSError:
                         pass
         except Exception:
-            pass
+            _close_metric_handle()
     else:
-        _BUFFERED_METRICS.append(payload)
+        with _SDK_LOCK:
+            _BUFFERED_METRICS.append(payload)
 
 
 # Primary and backward-compatible aliases
@@ -517,7 +653,7 @@ def log_model_summary(
     if not is_main_process():
         return
     stage_tag = tag or phase or split or kwargs.get("stage")
-    data = dict(model_stats)
+    data = _to_serializable(dict(model_stats))
     if stage_tag:
         data["tag"] = str(stage_tag).strip()
     run_dir = _get_run_dir()
@@ -595,7 +731,9 @@ def log_config(
                 stage_tag = param_dict.pop(k)
                 break
 
-    _BUFFERED_PARAMS.update(param_dict)
+    param_dict = _to_serializable(param_dict)
+    with _SDK_LOCK:
+        _BUFFERED_PARAMS.update(param_dict)
 
     if active_manifest:
         overrides = active_manifest.inputs.parameter_overrides or {}
@@ -659,7 +797,7 @@ def log_artifact(
         "kind": kind or "generic",
         "size_bytes": size_bytes,
         "checksum": checksum,
-        "metadata": metadata or {},
+        "metadata": _to_serializable(metadata or {}),
     }
     if stage_tag:
         record["tag"] = str(stage_tag).strip()
@@ -778,7 +916,7 @@ def log_dataset(
         except Exception:
             pass
     if det_preview is not None:
-        record["preview"] = det_preview
+        record["preview"] = _to_serializable(det_preview)
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -867,30 +1005,39 @@ note_log = log_note
 
 
 def _to_serializable(val: Any) -> Any:
-    """Recursively convert NumPy arrays, PyTorch tensors, or custom types to serializable Python primitives."""
+    """Recursively convert NumPy/PyTorch tensors, scalars, Paths, or custom types to JSON-safe Python primitives."""
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if isinstance(val, Path):
+        return str(val)
+    if hasattr(val, "item") and callable(getattr(val, "item")):
+        try:
+            return _to_serializable(val.item())
+        except Exception:
+            pass
     if hasattr(val, "tolist") and callable(getattr(val, "tolist")):
         try:
-            return val.tolist()
+            return _to_serializable(val.tolist())
         except Exception:
             pass
     if hasattr(val, "to_dict") and callable(getattr(val, "to_dict")):
         try:
-            return val.to_dict(orient="records")
+            return _to_serializable(val.to_dict(orient="records"))
         except Exception:
             try:
-                return val.to_dict()
+                return _to_serializable(val.to_dict())
             except Exception:
                 pass
-    if isinstance(val, (list, tuple)):
+    if isinstance(val, (list, tuple, set, frozenset)):
         return [_to_serializable(x) for x in val]
     if isinstance(val, dict):
         return {str(k): _to_serializable(v) for k, v in val.items()}
-    if hasattr(val, "item") and callable(getattr(val, "item")):
+    if hasattr(val, "__float__"):
         try:
-            return val.item()
+            return float(val)
         except Exception:
             pass
-    return val
+    return str(val)
 
 
 def log_confusion_matrix(
@@ -924,9 +1071,9 @@ def log_confusion_matrix(
         "timestamp": time.time(),
     }
     if epoch is not None:
-        payload["epoch"] = epoch
+        payload["epoch"] = _to_serializable(epoch)
     if step is not None:
-        payload["step"] = step
+        payload["step"] = _to_serializable(step)
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -999,9 +1146,9 @@ def log_classification_report(
             if rk not in payload:
                 payload[rk] = rv
     if epoch is not None:
-        payload["epoch"] = epoch
+        payload["epoch"] = _to_serializable(epoch)
     if step is not None:
-        payload["step"] = step
+        payload["step"] = _to_serializable(step)
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -1072,9 +1219,9 @@ def log_table(
         "timestamp": time.time(),
     }
     if epoch is not None:
-        table_item["epoch"] = epoch
+        table_item["epoch"] = _to_serializable(epoch)
     if step is not None:
-        table_item["step"] = step
+        table_item["step"] = _to_serializable(step)
 
     run_dir = _get_run_dir()
     if run_dir:
@@ -1384,19 +1531,23 @@ def _format_duration(seconds: Optional[float]) -> str:
 
 
 def _flush_buffers_to_dir(target_dir: Path) -> None:
-    """Flush any buffered in-memory items to target run directory."""
+    """Flush any buffered in-memory items to target run directory safely under _SDK_LOCK."""
     global _BUFFERED_METRICS, _BUFFERED_ARTIFACTS, _BUFFERED_DATASETS, _BUFFERED_NOTES
     global _BUFFERED_CONFUSION_MATRIX, _BUFFERED_CLASSIFICATION_REPORT, _BUFFERED_TABLES
 
-    if _BUFFERED_METRICS:
-        metrics_path = target_dir / "metrics.jsonl"
-        try:
-            with open(metrics_path, "a", encoding="utf-8") as f:
-                for m in _BUFFERED_METRICS:
-                    f.write(json.dumps(m) + "\n")
-        except Exception:
-            pass
+    with _SDK_LOCK:
+        metrics_to_flush = list(_BUFFERED_METRICS)
         _BUFFERED_METRICS.clear()
+        if metrics_to_flush:
+            _close_metric_handle(target_dir)
+            metrics_path = target_dir / "metrics.jsonl"
+            try:
+                metrics_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(metrics_path, "a", encoding="utf-8") as f:
+                    for m in metrics_to_flush:
+                        f.write(json.dumps(_to_serializable(m)) + "\n")
+            except Exception:
+                pass
 
     if _BUFFERED_ARTIFACTS:
         artifacts_path = target_dir / "artifacts.json"
@@ -1472,6 +1623,7 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
         return
 
     _flush_buffers_to_dir(state.run_dir)
+    _close_metric_handle(state.run_dir)
 
     now_iso = datetime.now(timezone.utc).isoformat()
     duration = max(0.01, round(time.perf_counter() - state.start_perf, 2))
@@ -1502,6 +1654,13 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
         pass
 
     state.storage.save_manifest(state.manifest)
+
+    try:
+        pid_file = state.run_dir / "run.pid"
+        if pid_file.exists():
+            pid_file.unlink()
+    except OSError:
+        pass
 
     # Update SQLite index
     try:
@@ -1534,7 +1693,7 @@ def _finalize_state(state: _RunState, status: str = "completed", exit_code: int 
 
 def _finalize_run(status: str = "completed", exit_code: int = 0) -> None:
     """Finalize the active in-process run and persist manifest & sqlite index."""
-    global _IS_FINALIZED, _ACTIVE_MANIFEST, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR, _ACTIVE_RUN_ID, _BUFFERED_PARAMS
+    global _IS_FINALIZED, _HAS_PREVIOUSLY_FINALIZED, _ACTIVE_MANIFEST, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR, _ACTIVE_RUN_ID, _BUFFERED_PARAMS
     if not _ACTIVE_MANIFEST or not _ACTIVE_RUN_STORAGE or not _ACTIVE_RUN_DIR:
         return
 
@@ -1549,6 +1708,7 @@ def _finalize_run(status: str = "completed", exit_code: int = 0) -> None:
     _finalize_state(state, status=status, exit_code=exit_code)
     _restore_streams()
     _IS_FINALIZED = True
+    _HAS_PREVIOUSLY_FINALIZED = True
     _ACTIVE_RUN_ID = None
     _ACTIVE_RUN_DIR = None
     _ACTIVE_RUN_STORAGE = None
@@ -1612,6 +1772,7 @@ def activate(
         The active run_id (also usable as a context manager).
     """
     global _ACTIVE_RUN_ID, _ACTIVE_RUN_DIR, _ACTIVE_RUN_STORAGE, _ACTIVE_MANIFEST, _IS_FINALIZED, _BUFFERED_PARAMS
+    global _PROCESS_START_PERF, _PROCESS_START_ISO, _HAS_PREVIOUSLY_FINALIZED
 
     if run_dir and not cwd:
         cwd = run_dir
@@ -1623,7 +1784,9 @@ def activate(
         return _InitResult(ret_id) if "_InitResult" in globals() else ret_id
 
     if params:
-        _BUFFERED_PARAMS.update(params)
+        params = _to_serializable(dict(params))
+        with _SDK_LOCK:
+            _BUFFERED_PARAMS.update(params)
 
     # 1. If running under `qr run` CLI wrapper
     cli_run_dir = os.environ.get(ENV_RUN_DIR)
@@ -1672,13 +1835,18 @@ def activate(
                     proj_root = find_project_root(target) or Path.cwd()
                     q_dir = get_qr_dir(proj_root)
                     from qr.storage.local import RunStorage
-                    _ACTIVE_RUN_ID = os.environ.get(ENV_RUN_ID) or manifest.run_id
-                    _ACTIVE_RUN_DIR = target
-                    _ACTIVE_RUN_STORAGE = RunStorage(q_dir, _ACTIVE_RUN_ID)
-                    _ACTIVE_MANIFEST = manifest
+                    resolved_run_id = os.environ.get(ENV_RUN_ID) or manifest.run_id
+                    run_storage = RunStorage(q_dir, resolved_run_id)
+
+                    # Do not pollute module-level _ACTIVE_* globals when called inside `with qr.run(...)`
+                    if not _RUN_STACK:
+                        _ACTIVE_RUN_ID = resolved_run_id
+                        _ACTIVE_RUN_DIR = target
+                        _ACTIVE_RUN_STORAGE = run_storage
+                        _ACTIVE_MANIFEST = manifest
 
                     if updated:
-                        _ACTIVE_RUN_STORAGE.save_manifest(manifest)
+                        run_storage.save_manifest(manifest)
                         config_file = target / "config.json"
                         config_file.write_text(json.dumps(manifest.inputs.parameters, indent=2), encoding="utf-8")
 
@@ -1703,12 +1871,18 @@ def activate(
         return finished_id
 
     # 3. Initialize in-process run
+    # Reset run start timestamp ONLY for explicit qr.init() or subsequent runs after finalization,
+    # preserving script-start duration for the first "activate-at-end" call (with or without metrics).
+    if force_new or _HAS_PREVIOUSLY_FINALIZED:
+        _PROCESS_START_PERF = time.perf_counter()
+        _PROCESS_START_ISO = datetime.now(timezone.utc).isoformat()
     _IS_FINALIZED = False
     from qr.manifest import DatasetInput, RunInputs, RunManifest, Timestamps
     from qr.project import find_project_root, get_qr_dir, init_project, is_project_initialized
-    from qr.snapshot.git import capture_git_snapshot
+    from qr.snapshot.git import capture_git_snapshot, compute_git_patch_hash
     from qr.snapshot.hardware import capture_hardware_snapshot
     from qr.snapshot.runtime import capture_runtime_snapshot
+    from qr.storage.index import compute_execution_fingerprint, extract_entrypoint
     from qr.storage.local import RunStorage, generate_run_id
     from rich.console import Console
     from rich.text import Text
@@ -1726,6 +1900,24 @@ def activate(
     storage = RunStorage(qr_dir, run_id)
     run_dir = storage.init_run_dir()
 
+    # Command detection from sys.argv
+    if command:
+        cmd_list = list(command)
+    else:
+        cmd_list = ["python", *[str(a) for a in sys.argv]]
+
+    entrypoint_str = extract_entrypoint(cmd_list)
+    script_file = (work_dir / entrypoint_str).resolve() if entrypoint_str else None
+
+    # Pre-run snapshots in parallel BEFORE mutating globals/env/streams so failures never leak state
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_git = pool.submit(capture_git_snapshot, project_root, run_dir)
+        f_rt = pool.submit(capture_runtime_snapshot, run_dir, project_root, None, None, None, script_file)
+        f_hw = pool.submit(capture_hardware_snapshot)
+        git_snap = f_git.result()
+        runtime_snap = f_rt.result()
+        hardware_snap = f_hw.result()
+
     _ACTIVE_RUN_ID = run_id
     _ACTIVE_RUN_DIR = run_dir
     _ACTIVE_RUN_STORAGE = storage
@@ -1735,8 +1927,6 @@ def activate(
     # Start teeing stdout & stderr into run directory
     _setup_streams(storage.stdout_path, storage.stderr_path)
 
-    # Pre-run snapshots
-    git_snap = capture_git_snapshot(project_root, run_dir)
     if git_snap and git_snap.dirty:
         warning_text = Text("[!] Working tree contains uncommitted changes. Snapshotting diff:\n", style="bold yellow")
         for f in git_snap.modified_files[:10]:
@@ -1745,23 +1935,14 @@ def activate(
             warning_text.append(f"  ... and {len(git_snap.modified_files) - 10} more\n", style="dim yellow")
         console.print(warning_text)
 
-    runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root)
-    hardware_snap = capture_hardware_snapshot()
-
-    # Command detection from sys.argv
-    if command:
-        cmd_list = list(command)
-    else:
-        cmd_list = ["python", *[str(a) for a in sys.argv]]
-
     detected_configs, detected_params, detected_tags = _extract_cli_parameters(cmd_list)
 
     # Merge parameters: CLI detected params have precedence over in-code params
     merged_params: Dict[str, Any] = {}
     overrides: Dict[str, Any] = {}
-    all_in_code = dict(_BUFFERED_PARAMS)
+    all_in_code = _to_serializable(dict(_BUFFERED_PARAMS))
     if params:
-        all_in_code.update(params)
+        all_in_code.update(_to_serializable(dict(params)))
 
     for raw_k, in_code_v in all_in_code.items():
         canon_k = canonical_param_key(raw_k)
@@ -1783,6 +1964,19 @@ def activate(
     for dt in detected_tags:
         if dt not in tags_list:
             tags_list.append(dt)
+
+    git_patch_hash = (
+        compute_git_patch_hash(run_dir / git_snap.diff_file)
+        if (git_snap and git_snap.dirty and git_snap.diff_file)
+        else None
+    )
+    fingerprint = compute_execution_fingerprint(
+        command=cmd_list,
+        git_commit=git_snap.commit if git_snap else None,
+        git_dirty=git_snap.dirty if git_snap else False,
+        git_patch_hash=git_patch_hash,
+        parameters=merged_params,
+    )
 
     tag_str = f" [magenta][{', '.join(tags_list)}][/magenta]" if tags_list else ""
     console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str} started [dim]({_format_timestamp(_PROCESS_START_ISO)})[/dim]")
@@ -1812,6 +2006,8 @@ def activate(
     manifest = RunManifest(
         run_id=run_id,
         parent_run_id=parent,
+        entrypoint=entrypoint_str,
+        execution_fingerprint=fingerprint,
         tags=tags_list,
         command=cmd_list,
         cwd=str(work_dir),
@@ -2009,24 +2205,40 @@ class _RunContextManager:
         self.parent = parent
         self.cwd = cwd or run_dir
         self.command = command
-        self.params = params or parameters or {}
+        self.params = _to_serializable(dict(params or parameters or {}))
         self.state: Optional[_RunState] = None
+        self._noop: bool = False
+        self._stream_pushed: bool = False
+        self._prev_env_run_id: Optional[str] = None
+        self._prev_env_run_dir: Optional[str] = None
 
     def __enter__(self) -> RunContext:
+        if not is_main_process():
+            self._noop = True
+            return RunContext(run_id=os.environ.get(ENV_RUN_ID) or "", run_dir=Path.cwd())
+
         from qr.manifest import RunInputs, RunManifest, Timestamps
         from qr.project import find_project_root, get_qr_dir, init_project, is_project_initialized
-        from qr.snapshot.git import capture_git_snapshot
+        from qr.snapshot.git import capture_git_snapshot, compute_git_patch_hash
         from qr.snapshot.hardware import capture_hardware_snapshot
         from qr.snapshot.runtime import capture_runtime_snapshot
+        from qr.storage.index import RunIndex, compute_execution_fingerprint, extract_entrypoint
         from qr.storage.local import RunStorage, generate_run_id
         from rich.console import Console
 
         console = Console()
 
-        # Determine parent ID (auto-inherit from parent in run stack if nested)
+        # Save outer CLI / parent environment so __exit__ restores it intact
+        self._prev_env_run_id = os.environ.get(ENV_RUN_ID)
+        self._prev_env_run_dir = os.environ.get(ENV_RUN_DIR)
+
+        # Determine parent ID (auto-inherit from parent in run stack or outer CLI run)
         parent_id = self.parent
-        if parent_id is None and _RUN_STACK:
-            parent_id = _RUN_STACK[-1].run_id
+        if parent_id is None:
+            if _RUN_STACK:
+                parent_id = _RUN_STACK[-1].run_id
+            elif self._prev_env_run_id:
+                parent_id = self._prev_env_run_id
 
         work_dir = Path(self.cwd).resolve() if self.cwd else Path.cwd()
         project_root = find_project_root(work_dir)
@@ -2038,9 +2250,6 @@ class _RunContextManager:
         run_id = generate_run_id()
         storage = RunStorage(qr_dir, run_id)
         run_dir = storage.init_run_dir()
-
-        # Push stream tee
-        _STREAM_STACK.push(storage.stdout_path, storage.stderr_path)
 
         if self.command:
             cmd_list = list(self.command)
@@ -2061,22 +2270,31 @@ class _RunContextManager:
                 overrides[canon_k] = {"cli_value": cli_v, "code_value": merged_params[canon_k]}
             merged_params[canon_k] = cli_v
 
-        from qr.storage.index import extract_entrypoint, compute_execution_fingerprint
         entrypoint_str = extract_entrypoint(cmd_list)
         script_file = (work_dir / entrypoint_str).resolve() if entrypoint_str else None
 
-        # Snapshots
-        git_snap = capture_git_snapshot(project_root, run_dir)
+        # Run snapshots in parallel BEFORE pushing _STREAM_STACK so errors never leak hijacked streams
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_git = pool.submit(capture_git_snapshot, project_root, run_dir)
+            f_rt = pool.submit(capture_runtime_snapshot, run_dir, project_root, None, None, None, script_file)
+            f_hw = pool.submit(capture_hardware_snapshot)
+            git_snap = f_git.result()
+            runtime_snap = f_rt.result()
+            hardware_snap = f_hw.result()
+
+        git_patch_hash = (
+            compute_git_patch_hash(run_dir / git_snap.diff_file)
+            if (git_snap and git_snap.dirty and git_snap.diff_file)
+            else None
+        )
 
         fingerprint = compute_execution_fingerprint(
             command=cmd_list,
             git_commit=git_snap.commit if git_snap else None,
             git_dirty=git_snap.dirty if git_snap else False,
+            git_patch_hash=git_patch_hash,
             parameters=merged_params,
         )
-
-        runtime_snap = capture_runtime_snapshot(run_dir, repo_root=project_root, script_path=script_file)
-        hardware_snap = capture_hardware_snapshot()
 
         tags_list = _normalize_tags(self.tag, self.tags)
         for dt in detected_tags:
@@ -2085,6 +2303,17 @@ class _RunContextManager:
 
         start_iso = datetime.now(timezone.utc).isoformat()
         start_perf = time.perf_counter()
+        curr_pid = os.getpid()
+
+        if merged_params:
+            try:
+                (run_dir / "config.json").write_text(json.dumps(merged_params, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        try:
+            (run_dir / "run.pid").write_text(str(curr_pid), encoding="utf-8")
+        except Exception:
+            pass
 
         manifest = RunManifest(
             run_id=run_id,
@@ -2103,10 +2332,26 @@ class _RunContextManager:
                 parameters=merged_params,
                 parameter_overrides=overrides,
             ),
-            pid=os.getpid(),
+            pid=curr_pid,
             status="running",
         )
         storage.save_manifest(manifest)
+
+        try:
+            RunIndex(qr_dir / "index.sqlite").upsert_run(manifest)
+        except Exception:
+            pass
+
+        # Print start banner BEFORE pushing stream tee so console errors never leak hijacked streams
+        tag_str = f" [magenta][{', '.join(tags_list)}][/magenta]" if tags_list else ""
+        parent_str = f" (child of {parent_id})" if parent_id else ""
+        try:
+            console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str}{parent_str} started [dim]({_format_timestamp(start_iso)})[/dim]")
+        except Exception:
+            pass
+
+        # Push stream tee after initialization succeeds
+        self._stream_pushed = _STREAM_STACK.push(storage.stdout_path, storage.stderr_path)
 
         state = _RunState(
             run_id=run_id,
@@ -2122,30 +2367,42 @@ class _RunContextManager:
         os.environ[ENV_RUN_ID] = run_id
         os.environ[ENV_RUN_DIR] = str(run_dir)
 
-        tag_str = f" [magenta][{', '.join(tags_list)}][/magenta]" if tags_list else ""
-        parent_str = f" (child of {parent_id})" if parent_id else ""
-        console.print(f"[bold cyan]Run {run_id}[/bold cyan]{tag_str}{parent_str} started [dim]({_format_timestamp(start_iso)})[/dim]")
-
         return RunContext(run_id=run_id, run_dir=run_dir)
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
-        if self.state and not self.state.is_finalized:
-            status = "failed" if exc_type is not None else "completed"
-            exit_code = 1 if exc_type is not None else 0
-            _finalize_state(self.state, status=status, exit_code=exit_code)
+        if self._noop:
+            return False
 
-        _STREAM_STACK.pop()
+        try:
+            if self.state and not self.state.is_finalized:
+                status = "failed" if exc_type is not None else "completed"
+                exit_code = 1 if exc_type is not None else 0
+                _finalize_state(self.state, status=status, exit_code=exit_code)
+        finally:
+            if self.state is not None:
+                _close_metric_handle(self.state.run_dir)
+            if self._stream_pushed:
+                _STREAM_STACK.pop()
+                self._stream_pushed = False
 
-        if _RUN_STACK and _RUN_STACK[-1] is self.state:
-            _RUN_STACK.pop()
+            if _RUN_STACK and _RUN_STACK[-1] is self.state:
+                _RUN_STACK.pop()
+            elif self.state in _RUN_STACK:
+                _RUN_STACK.remove(self.state)
 
-        # Restore environment from parent run on stack if present
-        if _RUN_STACK:
-            os.environ[ENV_RUN_ID] = _RUN_STACK[-1].run_id
-            os.environ[ENV_RUN_DIR] = str(_RUN_STACK[-1].run_dir)
-        else:
-            os.environ.pop(ENV_RUN_ID, None)
-            os.environ.pop(ENV_RUN_DIR, None)
+            # Restore environment from parent run on stack, or outer CLI environment
+            if _RUN_STACK:
+                os.environ[ENV_RUN_ID] = _RUN_STACK[-1].run_id
+                os.environ[ENV_RUN_DIR] = str(_RUN_STACK[-1].run_dir)
+            else:
+                if self._prev_env_run_id is not None:
+                    os.environ[ENV_RUN_ID] = self._prev_env_run_id
+                else:
+                    os.environ.pop(ENV_RUN_ID, None)
+                if self._prev_env_run_dir is not None:
+                    os.environ[ENV_RUN_DIR] = self._prev_env_run_dir
+                else:
+                    os.environ.pop(ENV_RUN_DIR, None)
 
         return False
 
@@ -2198,7 +2455,8 @@ def _reset_sdk_state():
     global _BUFFERED_METRICS, _BUFFERED_ARTIFACTS, _BUFFERED_DATASETS, _BUFFERED_NOTES, _BUFFERED_PARAMS
     global _BUFFERED_CONFUSION_MATRIX, _BUFFERED_CLASSIFICATION_REPORT, _BUFFERED_TABLES
     global _ACTIVE_RUN_ID, _ACTIVE_RUN_STORAGE, _ACTIVE_RUN_DIR, _ACTIVE_MANIFEST, _IS_FINALIZED
-    global _RUN_STACK, _STREAM_STACK, _ARGPARSE_HOOK_ACTIVE
+    global _HAS_PREVIOUSLY_FINALIZED, _RUN_STACK, _STREAM_STACK, _ARGPARSE_HOOK_ACTIVE
+    _close_metric_handle()
     while _STREAM_STACK and len(_STREAM_STACK._stack) > 0:
         _STREAM_STACK.pop()
     _restore_streams()
@@ -2216,6 +2474,7 @@ def _reset_sdk_state():
     _ACTIVE_RUN_DIR = None
     _ACTIVE_MANIFEST = None
     _IS_FINALIZED = False
+    _HAS_PREVIOUSLY_FINALIZED = False
     _ARGPARSE_HOOK_ACTIVE = True
     os.environ.pop(ENV_RUN_ID, None)
     os.environ.pop(ENV_RUN_DIR, None)

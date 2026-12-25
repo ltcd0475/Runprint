@@ -9,22 +9,54 @@ Also supports importing bundles directly into local Runprint repositories (`qr u
 
 from __future__ import annotations
 
-import io
 import json
-import os
+import re
+import shlex
+import subprocess
 from pathlib import Path
-import shutil
-from typing import Any, Dict, List, Optional
+from typing import List, Optional, Tuple
 import zipfile
 
 from qr.manifest import RunManifest
 from qr.snapshot.code_sniffer import CodeTreeSniffer
 from qr.storage.index import RunIndex
+from qr.storage.local import safe_relative_path, validate_safe_run_id
+
+_BAT_META_RE = re.compile(r'[&|<>^%!"\r\n]')
+_MAX_MANIFEST_BYTES = 10 * 1024 * 1024       # 10 MB
+_MAX_MEMBER_BYTES = 100 * 1024 * 1024        # 100 MB per file
+_MAX_TOTAL_UNPACK_BYTES = 512 * 1024 * 1024  # 512 MB cumulative
+_MAX_ZIP_ENTRIES = 10_000
+
+
+def _escape_bat_echo(text: str) -> str:
+    """Escape cmd.exe metacharacters for safe display in `echo` statements."""
+    out = text.replace("^", "^^")
+    for ch in ("&", "|", "<", ">"):
+        out = out.replace(ch, f"^{ch}")
+    out = out.replace("%", "%%").replace("\r", "").replace("\n", " ")
+    return out
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, member: zipfile.ZipInfo, max_bytes: int) -> bytes:
+    """Read a zip member with strict streaming byte cap (guards against zip bombs)."""
+    chunks: List[bytes] = []
+    total = 0
+    with zf.open(member, "r") as src:
+        while True:
+            buf = src.read(65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"Bundle member exceeds size limit ({max_bytes} bytes): {member.filename!r}")
+            chunks.append(buf)
+    return b"".join(chunks)
 
 
 def _generate_readme(manifest: RunManifest) -> str:
     """Generate human-readable Markdown README for the reproducibility bundle."""
-    cmd_str = " ".join(manifest.command) if manifest.command else "N/A"
+    cmd_str = shlex.join(manifest.command) if manifest.command else "N/A"
     params_str = json.dumps(manifest.inputs.parameters if manifest.inputs else {}, indent=2)
 
     return f"""# Reproducibility Bundle: {manifest.run_id}
@@ -78,13 +110,32 @@ qr show {manifest.run_id}
 
 
 def _generate_bat_script(manifest: RunManifest) -> str:
-    """Generate 1-click Windows batch script."""
-    cmd_str = " ".join(manifest.command) if manifest.command else "python main.py"
+    """
+    Generate 1-click Windows batch script with cmd.exe injection defense and CI-safe pause.
+    Commands containing cmd.exe metacharacters (&, |, <, >, ^, %, !, ", newlines) are executed
+    directly via Python subprocess reading `metadata/manifest.json` without cmd.exe shell parsing.
+    """
+    safe_run_id = _escape_bat_echo(manifest.run_id)
+    cmd_tokens = manifest.command if manifest.command else ["python", "main.py"]
+    has_meta = any(_BAT_META_RE.search(tok) for tok in cmd_tokens)
+
+    cmd_str = subprocess.list2cmdline(cmd_tokens)
+    echo_cmd_str = _escape_bat_echo(cmd_str)
+
+    if has_meta:
+        exec_block = (
+            'python -c "import json, subprocess, sys; '
+            "cmd = json.load(open('metadata/manifest.json', encoding='utf-8'))['command']; "
+            "sys.exit(subprocess.call(cmd, cwd='code_snapshot'))\""
+        )
+    else:
+        exec_block = f"cd code_snapshot\n{cmd_str}\ncd .."
+
     return f"""@echo off
 chcp 65001 >nul
 echo ============================================================
 echo   Runprint Standalone Reproducibility Runner (Windows)
-echo   Target Run: {manifest.run_id}
+echo   Target Run: {safe_run_id}
 echo ============================================================
 echo.
 
@@ -93,7 +144,7 @@ if not exist ".repro_venv" (
     python -m venv .repro_venv
     if errorlevel 1 (
         echo [ERROR] Failed to create virtual environment. Ensure python is in your PATH.
-        pause
+        if "%QR_BATCH_PAUSE%"=="1" pause
         exit /b 1
     )
 )
@@ -107,28 +158,26 @@ if exist "environment\\packages.lock" (
 
 echo.
 echo [*] Executing original command:
-echo     {cmd_str}
+echo     {echo_cmd_str}
 echo.
 
-cd code_snapshot
-{cmd_str}
-cd ..
+{exec_block}
 
 echo.
 echo [✓] Reproduction execution finished.
-pause
+if "%QR_BATCH_PAUSE%"=="1" pause
 """
 
 
 def _generate_sh_script(manifest: RunManifest) -> str:
-    """Generate 1-click Linux/macOS shell script."""
-    cmd_str = " ".join(manifest.command) if manifest.command else "python3 main.py"
+    """Generate 1-click Linux/macOS shell script with shlex-escaped command and run_id."""
+    cmd_str = shlex.join(manifest.command) if manifest.command else "python3 main.py"
     return f"""#!/usr/bin/env bash
 set -e
 
 echo "============================================================"
 echo "  Runprint Standalone Reproducibility Runner (POSIX)"
-echo "  Target Run: {manifest.run_id}"
+printf '  Target Run: %s\\n' {shlex.quote(manifest.run_id)}
 echo "============================================================"
 echo ""
 
@@ -146,7 +195,7 @@ fi
 
 echo ""
 echo "[*] Executing original command:"
-echo "    {cmd_str}"
+printf '    %s\\n' {shlex.quote(cmd_str)}
 echo ""
 
 cd code_snapshot
@@ -166,7 +215,9 @@ def create_reproducibility_bundle(
 ) -> Path:
     """
     Package a complete reproducibility bundle (.zip) for the given run.
+    Confines all manifest-referenced relative files strictly inside `run_dir`.
     """
+    validate_safe_run_id(manifest.run_id)
     repo_root = repo_root.resolve()
     run_dir = run_dir.resolve()
 
@@ -194,38 +245,59 @@ def create_reproducibility_bundle(
         if code_manifest_p.is_file():
             zf.write(code_manifest_p, f"{prefix}/metadata/code_manifest.json")
 
+        artifacts_p = run_dir / "artifacts.json"
+        if artifacts_p.is_file():
+            zf.write(artifacts_p, f"{prefix}/metadata/artifacts.json")
+
         # 2. Minimal Code Snapshot
         if code_dir.is_dir():
             for f in code_dir.rglob("*"):
                 if f.is_file():
                     rel = f.relative_to(code_dir)
-                    zf.write(f, f"{prefix}/code_snapshot/{str(rel).replace('\\', '/')}")
+                    zf.write(f, f"{prefix}/code_snapshot/{rel.as_posix()}")
 
-        # 3. Patch Diff
+        # 3. Patch Diff (confined under run_dir)
         if manifest.git and manifest.git.diff_file:
-            diff_p = run_dir / manifest.git.diff_file
-            if diff_p.is_file():
-                zf.write(diff_p, f"{prefix}/patches/git.diff")
+            try:
+                diff_p = safe_relative_path(run_dir, manifest.git.diff_file)
+                if diff_p.is_file():
+                    zf.write(diff_p, f"{prefix}/patches/git.diff")
+            except ValueError:
+                pass
 
-        # 4. Environment Locks
+        # 4. Environment Locks (confined under run_dir)
         if manifest.runtime:
             if manifest.runtime.packages_lock:
-                lock_p = run_dir / manifest.runtime.packages_lock
-                if lock_p.is_file():
-                    zf.write(lock_p, f"{prefix}/environment/packages.lock")
-            if manifest.runtime.packages_direct:
-                direct_p = run_dir / manifest.runtime.packages_direct
-                if direct_p.is_file():
-                    zf.write(direct_p, f"{prefix}/environment/direct_packages.txt")
+                try:
+                    lock_p = safe_relative_path(run_dir, manifest.runtime.packages_lock)
+                    if lock_p.is_file():
+                        zf.write(lock_p, f"{prefix}/environment/packages.lock")
+                except ValueError:
+                    pass
+            if manifest.runtime.packages_direct_file:
+                try:
+                    direct_p = safe_relative_path(run_dir, manifest.runtime.packages_direct_file)
+                    if direct_p.is_file():
+                        zf.write(direct_p, f"{prefix}/environment/direct_packages.txt")
+                except ValueError:
+                    pass
 
-        # 5. Logs & Metrics
+        # 5. Logs, Notes & Metrics
         stdout_p = run_dir / "stdout.log"
         if stdout_p.is_file():
             zf.write(stdout_p, f"{prefix}/logs/stdout.log")
 
+        stderr_p = run_dir / "stderr.log"
+        if stderr_p.is_file():
+            zf.write(stderr_p, f"{prefix}/logs/stderr.log")
+
         metrics_p = run_dir / "metrics.jsonl"
         if metrics_p.is_file():
             zf.write(metrics_p, f"{prefix}/logs/metrics.jsonl")
+
+        notes_p = run_dir / "notes.jsonl"
+        if notes_p.is_file():
+            zf.write(notes_p, f"{prefix}/logs/notes.jsonl")
 
         # 6. Evaluation Suite Files
         eval_dir = run_dir / "eval"
@@ -237,7 +309,7 @@ def create_reproducibility_bundle(
         # 7. Autonomous Reproduction Scripts & Documentation
         zf.writestr(f"{prefix}/README.md", _generate_readme(manifest))
         zf.writestr(f"{prefix}/run_reproduce.bat", _generate_bat_script(manifest))
-        
+
         # POSIX script with execute permissions (0o755)
         sh_info = zipfile.ZipInfo(f"{prefix}/run_reproduce.sh")
         sh_info.external_attr = 0o755 << 16
@@ -249,7 +321,8 @@ def create_reproducibility_bundle(
 def unpack_reproducibility_bundle(zip_path: Path, qr_dir: Path) -> str:
     """
     Import a reproducibility bundle ZIP into local QR repository (.qr/runs/<run_id>).
-    Updates SQLite index and returns imported run_id.
+    Enforces strict run_id allowlist, Zip-Slip/symlink/NTFS-ADS rejection, and
+    streaming size caps against zip bombs. Updates SQLite index and returns run_id.
     """
     zip_path = Path(zip_path).resolve()
     qr_dir = Path(qr_dir).resolve()
@@ -258,63 +331,164 @@ def unpack_reproducibility_bundle(zip_path: Path, qr_dir: Path) -> str:
         raise FileNotFoundError(f"Bundle ZIP file not found at {zip_path}")
 
     with zipfile.ZipFile(zip_path, mode="r") as zf:
+        infos = zf.infolist()
+        if len(infos) > _MAX_ZIP_ENTRIES:
+            raise ValueError(f"Bundle exceeds maximum entry count ({_MAX_ZIP_ENTRIES})")
+
         # Locate manifest.json
-        manifest_member: Optional[str] = None
-        for name in zf.namelist():
-            if name.endswith("/metadata/manifest.json") or name == "metadata/manifest.json" or name.endswith("/manifest.json"):
-                manifest_member = name
+        manifest_info: Optional[zipfile.ZipInfo] = None
+        for info in infos:
+            name = info.filename
+            if (
+                name.endswith("/metadata/manifest.json")
+                or name == "metadata/manifest.json"
+                or name.endswith("/manifest.json")
+                or name == "manifest.json"
+            ):
+                manifest_info = info
                 break
 
-        if not manifest_member:
+        if manifest_info is None:
             raise ValueError(f"Invalid bundle: manifest.json not found inside {zip_path.name}")
 
-        manifest_data = json.loads(zf.read(manifest_member).decode("utf-8"))
+        manifest_bytes = _read_zip_member_bounded(zf, manifest_info, _MAX_MANIFEST_BYTES)
+        manifest_data = json.loads(manifest_bytes.decode("utf-8"))
         manifest = RunManifest.model_validate(manifest_data)
-        run_id = manifest.run_id
+        run_id = validate_safe_run_id(manifest.run_id)
 
-        # Target run dir
-        target_run_dir = qr_dir / "runs" / run_id
-        target_run_dir.mkdir(parents=True, exist_ok=True)
+        # Target run dir (verified to be an immediate child of qr_dir / "runs")
+        runs_root = (qr_dir / "runs").resolve()
+        target_run_dir = (runs_root / run_id).resolve()
+        if target_run_dir.parent != runs_root:
+            raise ValueError(f"Unsafe run directory target resolved for run_id={run_id!r}")
 
-        prefix = manifest_member.split("/metadata/manifest.json")[0] if "/metadata/manifest.json" in manifest_member else ""
-        if prefix:
-            prefix += "/"
+        manifest_member = manifest_info.filename.replace("\\", "/")
+        if "/metadata/manifest.json" in manifest_member:
+            prefix = manifest_member.split("/metadata/manifest.json", 1)[0] + "/"
+        elif manifest_member.endswith("/manifest.json"):
+            prefix = manifest_member.rsplit("/manifest.json", 1)[0] + "/"
+        else:
+            prefix = ""
 
-        # Extract contents into run directory with normalized layout
-        for item in zf.infolist():
+        # Resolve safe relative paths for environment lockfiles (preserving legacy packages.lock when declared)
+        lock_rel = (
+            manifest.runtime.packages_lock
+            if (manifest.runtime and manifest.runtime.packages_lock)
+            else "environment/pip-freeze.txt"
+        )
+        direct_rel = (
+            manifest.runtime.packages_direct_file
+            if (manifest.runtime and manifest.runtime.packages_direct_file)
+            else "environment/direct-packages.txt"
+        )
+        diff_rel = (
+            manifest.git.diff_file
+            if (manifest.git and manifest.git.diff_file)
+            else "git.diff"
+        )
+
+        # Pre-validate declared manifest relative paths before touching disk
+        safe_relative_path(target_run_dir, lock_rel)
+        safe_relative_path(target_run_dir, direct_rel)
+        safe_relative_path(target_run_dir, diff_rel)
+
+        # Pre-validate ALL zip members against Zip-Slip, NTFS ADS, symlinks & zip bombs before writing
+        planned_writes: List[Tuple[zipfile.ZipInfo, Path]] = []
+        unpacked_lock = False
+        unpacked_direct = False
+
+        for item in infos:
             if item.is_dir():
                 continue
+
+            # Reject POSIX symlink entries inside zip
+            mode = (item.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise ValueError(f"Symlink entries are not permitted in bundle: {item.filename!r}")
+
             item_name = item.filename
-            if prefix and item_name.startswith(prefix):
-                rel = item_name[len(prefix):]
+            raw_norm = item_name.replace("\\", "/")
+            if raw_norm.startswith("/") or ":" in raw_norm or "\x00" in raw_norm:
+                raise ValueError(f"Unsafe absolute path or NTFS ADS in bundle: {item_name!r}")
+            if any(part == ".." for part in raw_norm.split("/")):
+                raise ValueError(f"Zip-Slip path traversal detected in bundle member: {item_name!r}")
+
+            if prefix and raw_norm.startswith(prefix):
+                rel = raw_norm[len(prefix):]
             else:
-                rel = item_name
+                rel = raw_norm
 
             # Map relative zip path to run directory
-            dest_file: Optional[Path] = None
-            if rel == "metadata/manifest.json" or rel == "manifest.json":
-                dest_file = target_run_dir / "manifest.json"
-            elif rel == "metadata/code_manifest.json" or rel == "code_manifest.json":
-                dest_file = target_run_dir / "code_manifest.json"
-            elif rel == "patches/git.diff" or rel == "git.diff":
-                dest_file = target_run_dir / "git.diff"
+            mapped_rel: Optional[str] = None
+            if rel in ("metadata/manifest.json", "manifest.json"):
+                continue
+            elif rel in ("metadata/code_manifest.json", "code_manifest.json"):
+                mapped_rel = "code_manifest.json"
+            elif rel in ("metadata/artifacts.json", "artifacts.json"):
+                mapped_rel = "artifacts.json"
+            elif rel in ("patches/git.diff", "git.diff"):
+                mapped_rel = diff_rel
             elif rel == "environment/packages.lock":
-                dest_file = target_run_dir / "packages.lock"
+                mapped_rel = lock_rel
+                unpacked_lock = True
             elif rel == "environment/direct_packages.txt":
-                dest_file = target_run_dir / "packages_direct.txt"
-            elif rel == "logs/stdout.log" or rel == "stdout.log":
-                dest_file = target_run_dir / "stdout.log"
-            elif rel == "logs/metrics.jsonl" or rel == "metrics.jsonl":
-                dest_file = target_run_dir / "metrics.jsonl"
-            elif rel.startswith("eval/"):
-                dest_file = target_run_dir / rel
-            elif rel.startswith("code_snapshot/"):
-                dest_file = target_run_dir / rel
+                mapped_rel = direct_rel
+                unpacked_direct = True
+            elif rel in ("logs/stdout.log", "stdout.log"):
+                mapped_rel = "stdout.log"
+            elif rel in ("logs/stderr.log", "stderr.log"):
+                mapped_rel = "stderr.log"
+            elif rel in ("logs/metrics.jsonl", "metrics.jsonl"):
+                mapped_rel = "metrics.jsonl"
+            elif rel in ("logs/notes.jsonl", "notes.jsonl"):
+                mapped_rel = "notes.jsonl"
+            elif rel.startswith("eval/") or rel.startswith("code_snapshot/"):
+                mapped_rel = rel
 
-            if dest_file:
-                dest_file.parent.mkdir(parents=True, exist_ok=True)
-                with dest_file.open("wb") as out_f:
-                    out_f.write(zf.read(item.filename))
+            if mapped_rel:
+                dest_file = safe_relative_path(target_run_dir, mapped_rel)
+                planned_writes.append((item, dest_file))
+
+        # Stream-extract files with strict per-member and cumulative uncompressed byte caps
+        target_run_dir.mkdir(parents=True, exist_ok=True)
+        total_written = 0
+        for item, dest_file in planned_writes:
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            member_written = 0
+            try:
+                with zf.open(item, "r") as src, dest_file.open("wb") as out_f:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        member_written += len(chunk)
+                        total_written += len(chunk)
+                        if member_written > _MAX_MEMBER_BYTES:
+                            raise ValueError(
+                                f"Bundle member exceeds per-file size limit ({_MAX_MEMBER_BYTES} bytes): {item.filename!r}"
+                            )
+                        if total_written > _MAX_TOTAL_UNPACK_BYTES:
+                            raise ValueError(
+                                f"Bundle exceeds total unpack size limit ({_MAX_TOTAL_UNPACK_BYTES} bytes)"
+                            )
+                        out_f.write(chunk)
+            except ValueError:
+                try:
+                    if dest_file.exists():
+                        dest_file.unlink()
+                except OSError:
+                    pass
+                raise
+
+        # Normalize manifest paths if lockfiles were unpacked without explicit manifest fields
+        if manifest.runtime:
+            if unpacked_lock and not manifest.runtime.packages_lock:
+                manifest.runtime.packages_lock = lock_rel
+            if unpacked_direct and not manifest.runtime.packages_direct_file:
+                manifest.runtime.packages_direct_file = direct_rel
+
+        # Persist normalized manifest.json AFTER extraction loop
+        (target_run_dir / "manifest.json").write_text(manifest.to_json(indent=2), encoding="utf-8")
 
         # Update SQLite index
         db_path = qr_dir / "index.sqlite"
